@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Holiday Simulator Pro</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <!-- Fullscreen Exit Toast -->
+  <div id="fullscreen-toast" class="fullscreen-toast" aria-live="polite">
+    Full screen mode — press <kbd>F</kbd> or <kbd>Esc</kbd> to show controls
+  </div>
+
+  <!-- Top-left title & performance badge -->
+  <header class="hud-header">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">🎄</span>
+      <div>
+        <h1>Holiday Simulator Pro</h1>
+        <p class="subtitle">Procedural 3D WebGL Studio</p>
+      </div>
+    </div>
+    <div class="hud-actions">
+      <div class="stats-pill" id="stats-pill" title="Live rendering performance">
+        <span id="fps-display">-- FPS</span>
+        <span class="dot">•</span>
+        <span id="instance-display">-- needles</span>
+      </div>
+      <button id="fullscreen-btn" class="btn-secondary btn-small" title="Hide UI & enter full screen (Hotkey: F)">
+        ⛶ Full Screen
+      </button>
+    </div>
+  </header>
+
+  <!-- Mobile / Collapse toggle -->
+  <button id="toggle-panel-btn" class="toggle-panel-btn" aria-label="Toggle controls panel" title="Toggle Controls">
+    ☰ Controls
+  </button>
+
+  <!-- Main Control Panel -->
+  <aside class="control-panel" id="control-panel">
+    <div class="panel-tabs" id="panel-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="tree" role="tab" aria-selected="true">🎄 Tree</button>
+      <button class="tab-btn" data-tab="village" role="tab" aria-selected="false">🏘️ Village</button>
+    </div>
+    <div class="panel-scroll">
+      <div id="tab-tree" class="tab-content active">
+
+      <!-- Tree Species -->
+      <section class="control-section">
+        <div class="section-header">
+          <h2>Tree Species</h2>
+          <button id="regenerate-btn" class="btn-secondary btn-small" title="Generate a new organic variation">
+            ↻ New Seed
+          </button>
+        </div>
+        <div class="species-grid" id="species-selector">
+          <button class="species-card active" data-species="fraser-fir">
+            <span class="species-name">Fraser Fir</span>
+            <span class="species-desc">Classic cone, flat silvery-backed needles</span>
+          </button>
+          <button class="species-card" data-species="blue-spruce">
+            <span class="species-name">Blue Spruce</span>
+            <span class="species-desc">Stiff tiered whorls, sharp radial needles</span>
+          </button>
+          <button class="species-card" data-species="douglas-fir">
+            <span class="species-name">Douglas Fir</span>
+            <span class="species-desc">Lush sweeping boughs, soft bottle-brush</span>
+          </button>
+          <button class="species-card" data-species="scots-pine">
+            <span class="species-name">Scots Pine</span>
+            <span class="species-desc">Open organic tiers, long paired needle tufts</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Foliage Color -->
+      <section class="control-section">
+        <h2>Foliage Color</h2>
+        <div class="color-presets" id="color-selector">
+          <button class="color-swatch active" data-color="classic-green" title="Classic Forest Green" style="--swatch: #1e4d2b; --swatch-2: #2d6a3e;">
+            <span>Forest</span>
+          </button>
+          <button class="color-swatch" data-color="blue-spruce" title="Silvery Blue Spruce" style="--swatch: #2f5c63; --swatch-2: #5f8d94;">
+            <span>Silver Blue</span>
+          </button>
+          <button class="color-swatch" data-color="deep-emerald" title="Deep Emerald" style="--swatch: #0f3822; --swatch-2: #1c5938;">
+            <span>Emerald</span>
+          </button>
+          <button class="color-swatch" data-color="frosted" title="Snow-Dusted Frosted" style="--swatch: #2c5742; --swatch-2: #dce8e6;">
+            <span>Frosted</span>
+          </button>
+          <button class="color-swatch" data-color="flocked-white" title="Winter Flocked White" style="--swatch: #b8c9c7; --swatch-2: #f0f5f5;">
+            <span>Flocked</span>
+          </button>
+          <button class="color-swatch" data-color="midnight-pine" title="Midnight Pine" style="--swatch: #122620; --swatch-2: #22443a;">
+            <span>Midnight</span>
+          </button>
+          <button class="color-swatch" data-color="multi-branch" title="Multi-Color by Branch" style="--swatch: #dc2626; --swatch-2: #2563eb;">
+            <span>Multi-Branch</span>
+          </button>
+          <button class="color-swatch" data-color="multi-needle" title="Multi-Color by Needle" style="--swatch: #9333ea; --swatch-2: #eab308;">
+            <span>Multi-Needle</span>
+          </button>
+        </div>
+
+        <div id="multicolor-options" class="control-row-col" style="display: none; margin-top: 10px;">
+          <span class="label">Multi-Color Palette</span>
+          <div class="extras-grid" id="multicolor-palette">
+            <label class="checkbox-pill"><input type="checkbox" value="#2d6a3e" checked /><span class="color-dot" style="background:#2d6a3e"></span><span>Forest</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#125934" /><span class="color-dot" style="background:#125934"></span><span>Emerald</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#5f8d94" /><span class="color-dot" style="background:#5f8d94"></span><span>Silver Blue</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#1e3d33" /><span class="color-dot" style="background:#1e3d33"></span><span>Midnight</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#e6f0f0" /><span class="color-dot" style="background:#e6f0f0"></span><span>White</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#9333ea" checked /><span class="color-dot" style="background:#9333ea"></span><span>Purple</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#2563eb" checked /><span class="color-dot" style="background:#2563eb"></span><span>Blue</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#dc2626" checked /><span class="color-dot" style="background:#dc2626"></span><span>Red</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#eab308" checked /><span class="color-dot" style="background:#eab308"></span><span>Gold</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#cbd5e1" checked /><span class="color-dot" style="background:#cbd5e1"></span><span>Silver</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#ec4899" /><span class="color-dot" style="background:#ec4899"></span><span>Pink</span></label>
+            <label class="checkbox-pill"><input type="checkbox" value="#06b6d4" /><span class="color-dot" style="background:#06b6d4"></span><span>Cyan</span></label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Decorations: Topper, Ornaments, Garland, Skirt -->
+      <section class="control-section">
+        <h2>Decorations</h2>
+        <div class="lights-controls">
+          <div class="control-row">
+            <span class="label">Tree Topper</span>
+            <select id="topper-select" class="select-input">
+              <option value="star" selected>★ Gold Star</option>
+              <option value="finial">♦ Ruby Finial</option>
+              <option value="snowflake">❄ Crystal Snowflake</option>
+              <option value="waterfall">💧 Waterfall</option>
+              <option value="bow">🎀 Satin Bow</option>
+              <option value="none">None</option>
+            </select>
+          </div>
+
+          <div class="control-row-col">
+            <div class="range-header">
+              <span class="label">Topper Glow</span>
+              <span class="range-val" id="topper-glow-val">100%</span>
+            </div>
+            <input type="range" id="topper-glow" min="0" max="200" step="10" value="100" />
+          </div>
+
+          <div class="control-row">
+            <span class="label">Garland</span>
+            <select id="garland-select" class="select-input">
+              <option value="none" selected>None</option>
+              <option value="gold-tinsel">Gold Tinsel</option>
+              <option value="silver-tinsel">Silver Tinsel</option>
+              <option value="red-gold-beads">Red &amp; Gold Beads</option>
+              <option value="popcorn-cranberry">Popcorn &amp; Cranberry</option>
+            </select>
+          </div>
+
+          <div class="control-row">
+            <span class="label">Tree Skirt</span>
+            <select id="skirt-select" class="select-input">
+              <option value="red-velvet" selected>Classic Red Velvet</option>
+              <option value="white-fur">Winter White Fur</option>
+              <option value="tartan">Plaid Tartan</option>
+              <option value="burlap">Rustic Burlap</option>
+              <option value="none">None</option>
+            </select>
+          </div>
+
+          <div class="control-row-col">
+            <span class="label">Ornaments</span>
+            <div class="extras-grid">
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-balls" checked />
+                <span>🔴 Glass Balls</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-canes" />
+                <span>🍬 Candy Canes</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-ribbons" />
+                <span>🎀 Ribbons</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-snowflakes" />
+                <span>❄ Snowflakes</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-letters" />
+                <span>🔤 Letters</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-cosmic" />
+                <span>🔮 Cosmic Orbs</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-portraits" />
+                <span>🖼️ Portrait</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Christmas Lights -->
+      <section class="control-section">
+        <div class="section-header">
+          <h2>Christmas Lights</h2>
+          <label class="switch">
+            <input type="checkbox" id="lights-enabled" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div id="lights-controls" class="lights-controls">
+          <div class="control-row">
+            <span class="label">Bulb Type</span>
+            <div class="segmented" id="light-type-selector">
+              <button class="seg-btn active" data-light-type="mini">Mini Lights</button>
+              <button class="seg-btn" data-light-type="c9">C9 Bulbs</button>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <span class="label">Palette</span>
+            <select id="light-palette" class="select-input">
+              <option value="warm-white">Warm White</option>
+              <option value="multicolor" selected>Classic Multicolor</option>
+              <option value="ice-blue">Cool Ice Blue &amp; White</option>
+              <option value="red-green">Festive Red &amp; Green</option>
+              <option value="candy-cane">Candy Cane (Red &amp; White)</option>
+            </select>
+          </div>
+
+          <div class="control-row">
+            <span class="label">Effect</span>
+            <select id="light-effect" class="select-input">
+              <option value="steady">Steady Glow</option>
+              <option value="twinkle" selected>Gentle Twinkle</option>
+              <option value="sparkle">Festive Sparkle</option>
+              <option value="chase">Spiral Chase</option>
+            </select>
+          </div>
+
+          <div class="control-row-col">
+            <div class="range-header">
+              <span class="label">Strand Density</span>
+              <span class="range-val" id="light-density-val">100%</span>
+            </div>
+            <input type="range" id="light-density" min="40" max="160" step="10" value="100" />
+          </div>
+
+          <div class="control-row-col">
+            <div class="range-header">
+              <span class="label">Light Glow</span>
+              <span class="range-val" id="light-glow-val">100%</span>
+            </div>
+            <input type="range" id="light-glow" min="20" max="200" step="10" value="100" />
+          </div>
+        </div>
+      </section>
+
+      <!-- Scene & Extras -->
+      <section class="control-section">
+        <h2>Scene &amp; Special Effects</h2>
+        <div class="extras-grid">
+          <label class="checkbox-pill">
+            <input type="checkbox" id="presents-enabled" checked />
+            <span>🎁 Presents</span>
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="train-enabled" />
+            <span>🚂 Train Set</span>
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="snow-enabled" checked />
+            <span>❄ Gentle Snow</span>
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="auto-rotate" />
+            <span>⟳ Auto-Rotate</span>
+          </label>
+          <label class="checkbox-pill fire-pill">
+            <input type="checkbox" id="fire-enabled" />
+            <span>🔥 Tree on Fire</span>
+          </label>
+        </div>
+
+        <div class="control-row-col" style="margin-top: 10px;">
+          <div class="range-header">
+            <span class="label">Room Lighting</span>
+            <span class="range-val" id="room-light-val">Cozy Evening</span>
+          </div>
+          <input type="range" id="room-light" min="0" max="100" step="5" value="25" />
+        </div>
+      </section>
+
+      <!-- Detail & Performance Settings -->
+      <section class="control-section">
+        <h2>Detail &amp; Performance</h2>
+        <div class="segmented" id="detail-preset-selector">
+          <button class="seg-btn" data-detail="low">Low</button>
+          <button class="seg-btn" data-detail="medium">Medium</button>
+          <button class="seg-btn active" data-detail="high">High</button>
+          <button class="seg-btn" data-detail="ultra">Ultra</button>
+        </div>
+
+        <div class="perf-toggles">
+          <label class="checkbox-row">
+            <input type="checkbox" id="bloom-enabled" checked />
+            <span>Light Glow (Bloom)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="shadows-enabled" checked />
+            <span>Cast Shadows</span>
+          </label>
+        </div>
+      </section>
+      </div>
+
+      <!-- Village Tab -->
+      <div id="tab-village" class="tab-content">
+        <section class="control-section">
+          <div class="section-header">
+            <h2>Christmas Village</h2>
+            <label class="switch">
+              <input type="checkbox" id="village-enabled" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div id="village-controls" class="lights-controls disabled">
+            <div class="control-row">
+              <span class="label">Layout</span>
+              <button id="village-regenerate-btn" class="btn-secondary btn-small" title="Generate a new village arrangement">
+                ↻ New Village
+              </button>
+            </div>
+
+            <div class="control-row-col">
+              <div class="range-header">
+                <span class="label">Shelf Height</span>
+                <span class="range-val" id="village-height-val">0.75 m</span>
+              </div>
+              <input type="range" id="village-height" min="0.25" max="2.2" step="0.05" value="0.75" />
+            </div>
+
+            <div class="control-row-col">
+              <div class="range-header">
+                <span class="label">Distance from Tree</span>
+                <span class="range-val" id="village-distance-val">2.60 m</span>
+              </div>
+              <input type="range" id="village-distance" min="2.2" max="4.0" step="0.1" value="2.6" />
+            </div>
+
+            <div class="control-row-col">
+              <span class="label">Shelf Width</span>
+              <div class="segmented" id="village-width-selector">
+                <button class="seg-btn active" data-village-width="narrow">Narrow</button>
+                <button class="seg-btn" data-village-width="wide">Wide</button>
+                <button class="seg-btn" data-village-width="extra-wide">Extra Wide</button>
+              </div>
+            </div>
+
+            <div class="control-row">
+              <span class="label">Village Surface</span>
+              <select id="village-surface" class="select-input">
+                <option value="wood">None (Plain wood)</option>
+                <option value="grass">Grass</option>
+                <option value="snow" selected>Snow</option>
+              </select>
+            </div>
+
+            <div class="control-row">
+              <span class="label">Building Theme</span>
+              <select id="village-building-theme" class="select-input">
+                <option value="default" selected>Default</option>
+                <option value="frosted-glass">Frosted Glass</option>
+                <option value="clear-glass">Clear Glass</option>
+              </select>
+            </div>
+
+            <div class="control-row">
+              <span class="label">Tree Theme</span>
+              <select id="village-tree-theme" class="select-input">
+                <option value="default" selected>Default</option>
+                <option value="frosted-glass">Frosted Glass</option>
+                <option value="clear-glass">Clear Glass</option>
+              </select>
+            </div>
+
+            <div class="control-row">
+              <span class="label">Light Theme</span>
+              <select id="village-light-theme" class="select-input">
+                <option value="default" selected>Default (Warm White)</option>
+                <option value="solid-colored">Solid Colored</option>
+                <option value="fading-colored">Fading Colored</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="control-section" id="village-items-section">
+          <h2>Village Items</h2>
+          <div id="village-items-controls" class="lights-controls disabled">
+            <div class="extras-grid">
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-houses" checked />
+                <span>🏠 Houses</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-two-story" />
+                <span>🏡 2-Story Houses</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-shops" />
+                <span>🏪 Shops</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-fountains" />
+                <span>⛲ Water Fountain</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-trees" checked />
+                <span>🌲 Trees</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-lamps" checked />
+                <span>🏮 Lamp Posts</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-train" />
+                <span>🚂 Train Set</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-coaster" />
+                <span>🎢 Roller Coaster</span>
+              </label>
+            </div>
+
+            <div id="village-train-options" class="extras-grid" style="display: none; margin-top: 6px; padding-left: 4px;">
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-tunnel" />
+                <span>🧱 Brick Tunnel</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="village-train-view" />
+                <span>🎥 Train View Mode</span>
+              </label>
+            </div>
+
+            <div id="village-coaster-options" class="control-row-col" style="display: none; margin-top: 8px; padding-left: 4px;">
+              <div class="extras-grid">
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="village-coaster-view" />
+                  <span>🎥 Coaster View Mode</span>
+                </label>
+              </div>
+              <span class="label" style="margin-top: 4px;">Coaster Elements</span>
+              <div class="extras-grid">
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="coaster-hills" checked />
+                  <span>⛰️ Hills &amp; Drops</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="coaster-loops" checked />
+                  <span>⭕ Vertical Loops</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="coaster-corkscrews" checked />
+                  <span>🌀 Corkscrews</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="coaster-turns" checked />
+                  <span>〰️ Banked Turns</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="coaster-helix" />
+                  <span>🌪️ Helix</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+    </div>
+
+    <footer class="panel-footer">
+      <span>Drag to orbit • Scroll to zoom • Press <kbd>F</kbd> for Full Screen</span>
+    </footer>
+  </aside>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

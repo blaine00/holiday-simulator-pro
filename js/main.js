@@ -1,0 +1,1046 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+import { generateChristmasTree, DETAIL_LEVELS } from './treeGenerator.js';
+import { generateChristmasLights } from './lightsGenerator.js';
+import {
+  createTreeTopper,
+  generateOrnaments,
+  generateGarland,
+  createTreeSkirt,
+  generatePresents,
+} from './decorationsGenerator.js';
+import { createTrainSet } from './trainGenerator.js';
+import { createTreeFire } from './fireEffect.js';
+import { generateChristmasVillage } from './villageGenerator.js';
+import { DEFAULTS } from './defaults.js';
+
+// Application State (initialized from js/defaults.js)
+const state = {
+  ...DEFAULTS,
+  multiColors: [...DEFAULTS.multiColors],
+};
+
+const container = document.getElementById('canvas-container');
+
+// Renderer
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  powerPreference: 'high-performance',
+});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, DETAIL_LEVELS[state.detail].pixelRatioCap));
+renderer.shadowMap.enabled = state.shadowsEnabled;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+container.appendChild(renderer.domElement);
+
+// Scene
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#090e1a');
+scene.fog = new THREE.FogExp2('#090e1a', 0.032);
+
+// Camera
+const camera = new THREE.PerspectiveCamera(
+  45,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  100
+);
+camera.position.set(0, 3.3, 8.2);
+
+// Controls
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 2.85, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 2.2;
+controls.maxDistance = 16;
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.autoRotate = state.autoRotate;
+controls.autoRotateSpeed = 0.85;
+controls.update();
+
+// Post-processing (Bloom)
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.55,
+  0.42,
+  0.60
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// Lighting
+const hemiLight = new THREE.HemisphereLight('#b8d4ff', '#1b2230', 0.45);
+scene.add(hemiLight);
+
+const keyLight = new THREE.DirectionalLight('#fff5e4', 1.15);
+keyLight.position.set(5, 9, 6);
+keyLight.castShadow = state.shadowsEnabled;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 1;
+keyLight.shadow.camera.far = 25;
+const d = 4.5;
+keyLight.shadow.camera.left = -d;
+keyLight.shadow.camera.right = d;
+keyLight.shadow.camera.top = 7;
+keyLight.shadow.camera.bottom = -1;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight('#6da8ff', 0.35);
+rimLight.position.set(-5, 6, -5);
+scene.add(rimLight);
+
+function updateRoomLighting(val) {
+  const t = val / 100;
+  hemiLight.intensity = THREE.MathUtils.lerp(0.22, 1.15, t);
+  keyLight.intensity = THREE.MathUtils.lerp(0.55, 2.1, t);
+  rimLight.intensity = THREE.MathUtils.lerp(0.2, 0.7, t);
+
+  const darkBg = new THREE.Color('#060913');
+  const dayBg = new THREE.Color('#1d283a');
+  const bg = darkBg.lerp(dayBg, t);
+  scene.background.copy(bg);
+  scene.fog.color.copy(bg);
+
+  const label = document.getElementById('room-light-val');
+  if (val <= 15) label.textContent = 'Midnight';
+  else if (val <= 40) label.textContent = 'Cozy Evening';
+  else if (val <= 75) label.textContent = 'Soft Indoor';
+  else label.textContent = 'Bright Studio';
+}
+updateRoomLighting(state.roomLight);
+
+// Studio Floor & Brass Stand
+function createBaseEnvironment() {
+  const envGroup = new THREE.Group();
+
+  const floorGeo = new THREE.CircleGeometry(18, 64);
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: '#111827',
+    roughness: 0.88,
+    metalness: 0.08,
+  });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  envGroup.add(floor);
+
+  const standGeo = new THREE.CylinderGeometry(0.2, 0.28, 0.24, 16);
+  const standMat = new THREE.MeshStandardMaterial({
+    color: '#b45309',
+    roughness: 0.4,
+    metalness: 0.75,
+  });
+  const stand = new THREE.Mesh(standGeo, standMat);
+  stand.position.y = 0.14;
+  stand.castShadow = true;
+  stand.receiveShadow = true;
+  envGroup.add(stand);
+
+  scene.add(envGroup);
+}
+createBaseEnvironment();
+
+// Gentle Snow Particles
+const SNOW_COUNT = 450;
+const snowPositions = new Float32Array(SNOW_COUNT * 3);
+const snowSpeeds = new Float32Array(SNOW_COUNT);
+for (let i = 0; i < SNOW_COUNT; i++) {
+  snowPositions[i * 3] = (Math.random() - 0.5) * 16;
+  snowPositions[i * 3 + 1] = Math.random() * 9;
+  snowPositions[i * 3 + 2] = (Math.random() - 0.5) * 16;
+  snowSpeeds[i] = 0.35 + Math.random() * 0.55;
+}
+const snowGeo = new THREE.BufferGeometry();
+snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPositions, 3));
+const snowMat = new THREE.PointsMaterial({
+  color: '#e2e8f0',
+  size: 0.045,
+  transparent: true,
+  opacity: 0.65,
+  depthWrite: false,
+});
+const snowPoints = new THREE.Points(snowGeo, snowMat);
+snowPoints.visible = state.snowEnabled;
+scene.add(snowPoints);
+
+// Dynamic Scene Objects
+let currentTree = null;
+let currentLights = null;
+let currentTopper = null;
+let currentOrnaments = null;
+let currentGarland = null;
+let currentSkirt = null;
+let currentPresents = null;
+let currentTrain = null;
+let currentFire = null;
+let currentVillage = null;
+
+function disposeObject(obj) {
+  if (!obj) return;
+  scene.remove(obj);
+  obj.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+      else o.material.dispose();
+    }
+  });
+}
+
+function rebuildLights() {
+  if (!currentTree) return;
+  if (currentLights) {
+    scene.remove(currentLights.group);
+    currentLights.dispose();
+    currentLights = null;
+  }
+  if (state.lightsEnabled) {
+    currentLights = generateChristmasLights({
+      treeMetadata: currentTree.metadata,
+      lightType: state.lightType,
+      palette: state.lightPalette,
+      density: state.lightDensity,
+      seed: state.seed,
+      detail: state.detail,
+    });
+    scene.add(currentLights.group);
+  }
+}
+
+function rebuildDecorations() {
+  if (!currentTree) return;
+
+  disposeObject(currentTopper);
+  currentTopper = createTreeTopper(
+    state.topperType,
+    currentTree.metadata.leaderTop,
+    currentTree.metadata
+  );
+  if (currentTopper) {
+    if (currentTopper.userData.setGlowIntensity) {
+      currentTopper.userData.setGlowIntensity(state.topperGlow / 100);
+    }
+    scene.add(currentTopper);
+  }
+
+  disposeObject(currentOrnaments);
+  currentOrnaments = generateOrnaments({
+    treeMetadata: currentTree.metadata,
+    glassBalls: state.ornBalls,
+    candyCanes: state.ornCanes,
+    ribbons: state.ornRibbons,
+    snowflakes: state.ornSnowflakes,
+    letters: state.ornLetters,
+    cosmicOrbs: state.ornCosmic,
+    portraits: state.ornPortraits,
+    seed: state.seed,
+    detail: state.detail,
+    castShadow: state.shadowsEnabled,
+  });
+  scene.add(currentOrnaments);
+
+  disposeObject(currentGarland);
+  currentGarland = generateGarland({
+    treeMetadata: currentTree.metadata,
+    style: state.garlandStyle,
+    detail: state.detail,
+  });
+  scene.add(currentGarland);
+}
+
+function rebuildSkirtAndPresents() {
+  disposeObject(currentSkirt);
+  currentSkirt = createTreeSkirt(state.skirtStyle);
+  scene.add(currentSkirt);
+
+  disposeObject(currentPresents);
+  currentPresents = null;
+  if (state.presentsEnabled) {
+    currentPresents = generatePresents({
+      seed: state.presentsSeed,
+      castShadow: state.shadowsEnabled,
+    });
+    scene.add(currentPresents);
+  }
+}
+
+function rebuildTrain() {
+  if (currentTrain) {
+    scene.remove(currentTrain.group);
+    currentTrain.dispose();
+    currentTrain = null;
+  }
+  if (state.trainEnabled) {
+    currentTrain = createTrainSet({
+      radius: 2.08,
+      seed: state.trainSeed,
+      castShadow: state.shadowsEnabled,
+    });
+    scene.add(currentTrain.group);
+  }
+}
+
+function rebuildFire() {
+  if (currentFire) {
+    scene.remove(currentFire.group);
+    currentFire.dispose();
+    currentFire = null;
+  }
+  if (state.fireEnabled && currentTree) {
+    currentFire = createTreeFire({
+      treeMetadata: currentTree.metadata,
+      detail: state.detail,
+      extinguished: state.topperType === 'waterfall',
+    });
+    scene.add(currentFire.group);
+  }
+}
+
+function rebuildVillage() {
+  if (currentVillage) {
+    scene.remove(currentVillage.group);
+    currentVillage.dispose();
+    currentVillage = null;
+  }
+  if (state.villageEnabled) {
+    currentVillage = generateChristmasVillage({
+      shelfHeight: state.villageHeight,
+      innerRadius: state.villageDistance,
+      widthPreset: state.villageWidth,
+      surface: state.villageSurface,
+      buildingTheme: state.villageBuildingTheme,
+      treeTheme: state.villageTreeTheme,
+      lightTheme: state.villageLightTheme,
+      showHouses: state.villageHouses,
+      showTwoStory: state.villageTwoStory,
+      showShops: state.villageShops,
+      showFountains: state.villageFountains,
+      showTrees: state.villageTrees,
+      showLamps: state.villageLamps,
+      showTrain: state.villageTrain,
+      showTunnel: state.villageTunnel,
+      showCoaster: state.villageCoaster,
+      coasterElements: {
+        hills: state.coasterHills,
+        loops: state.coasterLoops,
+        corkscrews: state.coasterCorkscrews,
+        turns: state.coasterTurns,
+        helix: state.coasterHelix,
+      },
+      seed: state.villageSeed,
+      detail: state.detail,
+      castShadow: state.shadowsEnabled,
+    });
+    scene.add(currentVillage.group);
+  }
+}
+
+function rebuildTree() {
+  if (currentTree) {
+    scene.remove(currentTree.group);
+    currentTree.dispose();
+    currentTree = null;
+  }
+
+  const det = DETAIL_LEVELS[state.detail];
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, det.pixelRatioCap));
+  renderer.shadowMap.enabled = state.shadowsEnabled;
+  keyLight.castShadow = state.shadowsEnabled;
+  if (keyLight.shadow.mapSize.width !== det.shadowMapSize) {
+    keyLight.shadow.mapSize.set(det.shadowMapSize, det.shadowMapSize);
+    if (keyLight.shadow.map) {
+      keyLight.shadow.map.dispose();
+      keyLight.shadow.map = null;
+    }
+  }
+
+  currentTree = generateChristmasTree({
+    species: state.species,
+    colorPreset: state.colorPreset,
+    multiColors: state.multiColors,
+    detail: state.detail,
+    seed: state.seed,
+    castShadow: state.shadowsEnabled,
+  });
+  scene.add(currentTree.group);
+
+  document.getElementById('instance-display').textContent =
+    `${currentTree.stats.needleCount.toLocaleString()} needles`;
+
+  rebuildLights();
+  rebuildDecorations();
+  rebuildSkirtAndPresents();
+  rebuildTrain();
+  rebuildFire();
+  rebuildVillage();
+}
+
+function syncUIFromDefaults() {
+  const setSeg = (id, attr, val) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.querySelectorAll('button').forEach((b) =>
+      b.classList.toggle('active', b.dataset[attr] === val)
+    );
+  };
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = String(val);
+  };
+  const setChk = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.checked = Boolean(val);
+  };
+
+  setSeg('species-selector', 'species', state.species);
+  setSeg('color-selector', 'color', state.colorPreset);
+  setSeg('light-type-selector', 'lightType', state.lightType);
+  setSeg('detail-preset-selector', 'detail', state.detail);
+  setSeg('village-width-selector', 'villageWidth', state.villageWidth);
+
+  setVal('topper-select', state.topperType);
+  setVal('topper-glow', state.topperGlow);
+  setVal('garland-select', state.garlandStyle);
+  setVal('skirt-select', state.skirtStyle);
+  setVal('light-palette', state.lightPalette);
+  setVal('light-effect', state.lightEffect);
+  setVal('light-density', state.lightDensity);
+  setVal('light-glow', state.lightGlow);
+  setVal('room-light', state.roomLight);
+  setVal('village-height', state.villageHeight);
+  setVal('village-distance', state.villageDistance);
+  setVal('village-surface', state.villageSurface);
+  setVal('village-building-theme', state.villageBuildingTheme);
+  setVal('village-tree-theme', state.villageTreeTheme);
+  setVal('village-light-theme', state.villageLightTheme);
+
+  setChk('orn-balls', state.ornBalls);
+  setChk('orn-canes', state.ornCanes);
+  setChk('orn-ribbons', state.ornRibbons);
+  setChk('orn-snowflakes', state.ornSnowflakes);
+  setChk('orn-letters', state.ornLetters);
+  setChk('orn-cosmic', state.ornCosmic);
+  setChk('orn-portraits', state.ornPortraits);
+  setChk('lights-enabled', state.lightsEnabled);
+  setChk('presents-enabled', state.presentsEnabled);
+  setChk('train-enabled', state.trainEnabled);
+  setChk('snow-enabled', state.snowEnabled);
+  setChk('auto-rotate', state.autoRotate);
+  setChk('fire-enabled', state.fireEnabled);
+  setChk('bloom-enabled', state.bloomEnabled);
+  setChk('shadows-enabled', state.shadowsEnabled);
+  setChk('village-enabled', state.villageEnabled);
+  setChk('village-houses', state.villageHouses);
+  setChk('village-two-story', state.villageTwoStory);
+  setChk('village-shops', state.villageShops);
+  setChk('village-fountains', state.villageFountains);
+  setChk('village-trees', state.villageTrees);
+  setChk('village-lamps', state.villageLamps);
+  setChk('village-train', state.villageTrain);
+  setChk('village-tunnel', state.villageTunnel);
+  setChk('village-coaster', state.villageCoaster);
+  setChk('coaster-hills', state.coasterHills);
+  setChk('coaster-loops', state.coasterLoops);
+  setChk('coaster-corkscrews', state.coasterCorkscrews);
+  setChk('coaster-turns', state.coasterTurns);
+  setChk('coaster-helix', state.coasterHelix);
+
+  const mcSet = new Set(state.multiColors);
+  document.querySelectorAll('#multicolor-palette input').forEach((inp) => {
+    inp.checked = mcSet.has(inp.value);
+  });
+  const isMulti = state.colorPreset === 'multi-branch' || state.colorPreset === 'multi-needle';
+  document.getElementById('multicolor-options').style.display = isMulti ? 'flex' : 'none';
+  document.getElementById('lights-controls').classList.toggle('disabled', !state.lightsEnabled);
+  document.getElementById('village-controls').classList.toggle('disabled', !state.villageEnabled);
+  document.getElementById('village-items-controls').classList.toggle('disabled', !state.villageEnabled);
+  document.getElementById('village-train-options').style.display = state.villageTrain ? 'flex' : 'none';
+  document.getElementById('village-coaster-options').style.display = state.villageCoaster ? 'flex' : 'none';
+}
+
+// Initial Build
+syncUIFromDefaults();
+rebuildTree();
+
+// UI Wiring
+function bindSegmented(containerId, attr, onSelect) {
+  const el = document.getElementById(containerId);
+  el.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn || !btn.dataset[attr]) return;
+    el.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    onSelect(btn.dataset[attr]);
+  });
+}
+
+bindSegmented('species-selector', 'species', (species) => {
+  state.species = species;
+  rebuildTree();
+});
+
+const multicolorOptionsEl = document.getElementById('multicolor-options');
+const multicolorPaletteEl = document.getElementById('multicolor-palette');
+
+function updateMulticolorVisibility() {
+  const isMulti = state.colorPreset === 'multi-branch' || state.colorPreset === 'multi-needle';
+  multicolorOptionsEl.style.display = isMulti ? 'flex' : 'none';
+}
+
+bindSegmented('color-selector', 'color', (color) => {
+  state.colorPreset = color;
+  updateMulticolorVisibility();
+  rebuildTree();
+});
+
+multicolorPaletteEl.addEventListener('change', () => {
+  const checked = Array.from(multicolorPaletteEl.querySelectorAll('input:checked')).map(
+    (el) => el.value
+  );
+  state.multiColors = checked.length > 0 ? checked : ['#2d6a3e'];
+  rebuildTree();
+});
+
+bindSegmented('light-type-selector', 'lightType', (type) => {
+  state.lightType = type;
+  rebuildLights();
+});
+
+bindSegmented('detail-preset-selector', 'detail', (detail) => {
+  state.detail = detail;
+  rebuildTree();
+});
+
+document.getElementById('regenerate-btn').addEventListener('click', () => {
+  state.seed = Math.floor(Math.random() * 1000000);
+  rebuildTree();
+});
+
+// Decorations
+document.getElementById('topper-select').addEventListener('change', (e) => {
+  state.topperType = e.target.value;
+  rebuildDecorations();
+  if (currentFire && currentFire.setExtinguished) {
+    currentFire.setExtinguished(state.topperType === 'waterfall');
+  }
+});
+
+document.getElementById('garland-select').addEventListener('change', (e) => {
+  state.garlandStyle = e.target.value;
+  rebuildDecorations();
+});
+
+document.getElementById('skirt-select').addEventListener('change', (e) => {
+  state.skirtStyle = e.target.value;
+  rebuildSkirtAndPresents();
+});
+
+document.getElementById('orn-balls').addEventListener('change', (e) => {
+  state.ornBalls = e.target.checked;
+  rebuildDecorations();
+});
+document.getElementById('orn-canes').addEventListener('change', (e) => {
+  state.ornCanes = e.target.checked;
+  rebuildDecorations();
+});
+document.getElementById('orn-ribbons').addEventListener('change', (e) => {
+  state.ornRibbons = e.target.checked;
+  rebuildDecorations();
+});
+document.getElementById('orn-snowflakes').addEventListener('change', (e) => {
+  state.ornSnowflakes = e.target.checked;
+  rebuildDecorations();
+});
+document.getElementById('orn-letters').addEventListener('change', (e) => {
+  state.ornLetters = e.target.checked;
+  rebuildDecorations();
+});
+document.getElementById('orn-cosmic').addEventListener('change', (e) => {
+  state.ornCosmic = e.target.checked;
+  rebuildDecorations();
+});
+document.getElementById('orn-portraits').addEventListener('change', (e) => {
+  state.ornPortraits = e.target.checked;
+  rebuildDecorations();
+});
+
+// Lights
+const lightsEnabledEl = document.getElementById('lights-enabled');
+const lightsControlsEl = document.getElementById('lights-controls');
+lightsEnabledEl.addEventListener('change', (e) => {
+  state.lightsEnabled = e.target.checked;
+  lightsControlsEl.classList.toggle('disabled', !state.lightsEnabled);
+  rebuildLights();
+});
+
+document.getElementById('light-palette').addEventListener('change', (e) => {
+  state.lightPalette = e.target.value;
+  rebuildLights();
+});
+
+document.getElementById('light-effect').addEventListener('change', (e) => {
+  state.lightEffect = e.target.value;
+});
+
+const topperGlowEl = document.getElementById('topper-glow');
+const topperGlowVal = document.getElementById('topper-glow-val');
+topperGlowEl.addEventListener('input', (e) => {
+  state.topperGlow = Number(e.target.value);
+  topperGlowVal.textContent = `${state.topperGlow}%`;
+  if (currentTopper && currentTopper.userData.setGlowIntensity) {
+    currentTopper.userData.setGlowIntensity(state.topperGlow / 100);
+  }
+});
+
+const lightDensityEl = document.getElementById('light-density');
+const lightDensityVal = document.getElementById('light-density-val');
+lightDensityEl.addEventListener('input', (e) => {
+  state.lightDensity = Number(e.target.value);
+  lightDensityVal.textContent = `${state.lightDensity}%`;
+});
+lightDensityEl.addEventListener('change', () => {
+  rebuildLights();
+});
+
+const lightGlowEl = document.getElementById('light-glow');
+const lightGlowVal = document.getElementById('light-glow-val');
+lightGlowEl.addEventListener('input', (e) => {
+  state.lightGlow = Number(e.target.value);
+  lightGlowVal.textContent = `${state.lightGlow}%`;
+});
+
+// Scene & Special Effects
+document.getElementById('presents-enabled').addEventListener('change', (e) => {
+  state.presentsEnabled = e.target.checked;
+  if (state.presentsEnabled) {
+    state.presentsSeed = Math.floor(Math.random() * 1000000);
+  }
+  rebuildSkirtAndPresents();
+});
+
+document.getElementById('train-enabled').addEventListener('change', (e) => {
+  state.trainEnabled = e.target.checked;
+  if (state.trainEnabled) {
+    state.trainSeed = Math.floor(Math.random() * 1000000);
+  }
+  rebuildTrain();
+});
+
+document.getElementById('snow-enabled').addEventListener('change', (e) => {
+  state.snowEnabled = e.target.checked;
+  snowPoints.visible = state.snowEnabled;
+});
+
+document.getElementById('auto-rotate').addEventListener('change', (e) => {
+  state.autoRotate = e.target.checked;
+  controls.autoRotate = state.autoRotate;
+});
+
+document.getElementById('fire-enabled').addEventListener('change', (e) => {
+  state.fireEnabled = e.target.checked;
+  rebuildFire();
+});
+
+document.getElementById('room-light').addEventListener('input', (e) => {
+  state.roomLight = Number(e.target.value);
+  updateRoomLighting(state.roomLight);
+});
+
+document.getElementById('bloom-enabled').addEventListener('change', (e) => {
+  state.bloomEnabled = e.target.checked;
+});
+
+document.getElementById('shadows-enabled').addEventListener('change', (e) => {
+  state.shadowsEnabled = e.target.checked;
+  rebuildTree();
+});
+
+// Panel Tabs (Tree / Village)
+document.getElementById('panel-tabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.tab-btn');
+  if (!btn || !btn.dataset.tab) return;
+  const tab = btn.dataset.tab;
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+  document.getElementById('tab-tree').classList.toggle('active', tab === 'tree');
+  document.getElementById('tab-village').classList.toggle('active', tab === 'village');
+});
+
+// Village Controls
+const villageEnabledEl = document.getElementById('village-enabled');
+const villageControlsEl = document.getElementById('village-controls');
+const villageItemsControlsEl = document.getElementById('village-items-controls');
+const villageTrainOptionsEl = document.getElementById('village-train-options');
+const villageTrainViewEl = document.getElementById('village-train-view');
+const villageCoasterOptionsEl = document.getElementById('village-coaster-options');
+const villageCoasterViewEl = document.getElementById('village-coaster-view');
+
+let savedCamPos = null;
+let savedCamTarget = null;
+let trainViewYaw = 0;
+const trainLookKeys = { left: false, right: false };
+
+function setTrainViewMode(enabled) {
+  if (enabled && (!state.villageEnabled || !state.villageTrain)) {
+    enabled = false;
+  }
+  if (enabled && state.villageCoasterView) {
+    setCoasterViewMode(false);
+  }
+  state.villageTrainView = enabled;
+  villageTrainViewEl.checked = enabled;
+  trainViewYaw = 0;
+  trainLookKeys.left = false;
+  trainLookKeys.right = false;
+
+  if (enabled) {
+    if (!savedCamPos) {
+      savedCamPos = camera.position.clone();
+      savedCamTarget = controls.target.clone();
+    }
+    controls.enabled = false;
+    camera.up.set(0, 1, 0);
+  } else if (!state.villageCoasterView) {
+    controls.enabled = true;
+    camera.up.set(0, 1, 0);
+    if (savedCamPos && savedCamTarget) {
+      camera.position.copy(savedCamPos);
+      controls.target.copy(savedCamTarget);
+      controls.update();
+      savedCamPos = null;
+      savedCamTarget = null;
+    }
+  }
+}
+
+function setCoasterViewMode(enabled) {
+  if (enabled && (!state.villageEnabled || !state.villageCoaster)) {
+    enabled = false;
+  }
+  if (enabled && state.villageTrainView) {
+    setTrainViewMode(false);
+  }
+  state.villageCoasterView = enabled;
+  villageCoasterViewEl.checked = enabled;
+  trainViewYaw = 0;
+  trainLookKeys.left = false;
+  trainLookKeys.right = false;
+
+  if (enabled) {
+    if (!savedCamPos) {
+      savedCamPos = camera.position.clone();
+      savedCamTarget = controls.target.clone();
+    }
+    controls.enabled = false;
+  } else if (!state.villageTrainView) {
+    controls.enabled = true;
+    camera.up.set(0, 1, 0);
+    if (savedCamPos && savedCamTarget) {
+      camera.position.copy(savedCamPos);
+      controls.target.copy(savedCamTarget);
+      controls.update();
+      savedCamPos = null;
+      savedCamTarget = null;
+    }
+  }
+}
+
+villageEnabledEl.addEventListener('change', (e) => {
+  state.villageEnabled = e.target.checked;
+  villageControlsEl.classList.toggle('disabled', !state.villageEnabled);
+  villageItemsControlsEl.classList.toggle('disabled', !state.villageEnabled);
+  if (!state.villageEnabled) {
+    if (state.villageTrainView) setTrainViewMode(false);
+    if (state.villageCoasterView) setCoasterViewMode(false);
+  }
+  rebuildVillage();
+});
+
+bindSegmented('village-width-selector', 'villageWidth', (width) => {
+  state.villageWidth = width;
+  rebuildVillage();
+});
+
+document.getElementById('village-regenerate-btn').addEventListener('click', () => {
+  state.villageSeed = Math.floor(Math.random() * 1000000);
+  rebuildVillage();
+});
+
+const villageHeightEl = document.getElementById('village-height');
+const villageHeightVal = document.getElementById('village-height-val');
+villageHeightEl.addEventListener('input', (e) => {
+  state.villageHeight = Number(e.target.value);
+  villageHeightVal.textContent = `${state.villageHeight.toFixed(2)} m`;
+  rebuildVillage();
+});
+
+const villageDistanceEl = document.getElementById('village-distance');
+const villageDistanceVal = document.getElementById('village-distance-val');
+villageDistanceEl.addEventListener('input', (e) => {
+  state.villageDistance = Number(e.target.value);
+  villageDistanceVal.textContent = `${state.villageDistance.toFixed(2)} m`;
+  rebuildVillage();
+});
+
+document.getElementById('village-surface').addEventListener('change', (e) => {
+  state.villageSurface = e.target.value;
+  rebuildVillage();
+});
+
+document.getElementById('village-building-theme').addEventListener('change', (e) => {
+  state.villageBuildingTheme = e.target.value;
+  rebuildVillage();
+});
+
+document.getElementById('village-tree-theme').addEventListener('change', (e) => {
+  state.villageTreeTheme = e.target.value;
+  rebuildVillage();
+});
+
+document.getElementById('village-light-theme').addEventListener('change', (e) => {
+  state.villageLightTheme = e.target.value;
+  rebuildVillage();
+});
+
+document.getElementById('village-houses').addEventListener('change', (e) => {
+  state.villageHouses = e.target.checked;
+  rebuildVillage();
+});
+document.getElementById('village-two-story').addEventListener('change', (e) => {
+  state.villageTwoStory = e.target.checked;
+  rebuildVillage();
+});
+document.getElementById('village-shops').addEventListener('change', (e) => {
+  state.villageShops = e.target.checked;
+  rebuildVillage();
+});
+document.getElementById('village-fountains').addEventListener('change', (e) => {
+  state.villageFountains = e.target.checked;
+  rebuildVillage();
+});
+document.getElementById('village-trees').addEventListener('change', (e) => {
+  state.villageTrees = e.target.checked;
+  rebuildVillage();
+});
+document.getElementById('village-lamps').addEventListener('change', (e) => {
+  state.villageLamps = e.target.checked;
+  rebuildVillage();
+});
+
+document.getElementById('village-train').addEventListener('change', (e) => {
+  state.villageTrain = e.target.checked;
+  villageTrainOptionsEl.style.display = state.villageTrain ? 'flex' : 'none';
+  if (!state.villageTrain && state.villageTrainView) {
+    setTrainViewMode(false);
+  }
+  rebuildVillage();
+});
+
+document.getElementById('village-tunnel').addEventListener('change', (e) => {
+  state.villageTunnel = e.target.checked;
+  rebuildVillage();
+});
+
+villageTrainViewEl.addEventListener('change', (e) => {
+  setTrainViewMode(e.target.checked);
+});
+
+document.getElementById('village-coaster').addEventListener('change', (e) => {
+  state.villageCoaster = e.target.checked;
+  villageCoasterOptionsEl.style.display = state.villageCoaster ? 'flex' : 'none';
+  if (!state.villageCoaster && state.villageCoasterView) {
+    setCoasterViewMode(false);
+  }
+  rebuildVillage();
+});
+
+villageCoasterViewEl.addEventListener('change', (e) => {
+  setCoasterViewMode(e.target.checked);
+});
+
+[
+  ['coaster-hills', 'coasterHills'],
+  ['coaster-loops', 'coasterLoops'],
+  ['coaster-corkscrews', 'coasterCorkscrews'],
+  ['coaster-turns', 'coasterTurns'],
+  ['coaster-helix', 'coasterHelix'],
+].forEach(([id, key]) => {
+  document.getElementById(id).addEventListener('change', (e) => {
+    state[key] = e.target.checked;
+    rebuildVillage();
+  });
+});
+
+// Full Screen & UI-Hidden Mode
+let toastTimer = null;
+const toastEl = document.getElementById('fullscreen-toast');
+
+function setFullScreenUI(hidden) {
+  document.body.classList.toggle('ui-hidden', hidden);
+
+  if (hidden) {
+    if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+    toastEl.classList.add('visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('visible'), 2800);
+  } else {
+    toastEl.classList.remove('visible');
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+}
+
+document.getElementById('fullscreen-btn').addEventListener('click', () => {
+  setFullScreenUI(!document.body.classList.contains('ui-hidden'));
+});
+
+window.addEventListener('keydown', (e) => {
+  if ((state.villageTrainView || state.villageCoasterView) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault();
+    if (e.key === 'ArrowLeft') trainLookKeys.left = true;
+    if (e.key === 'ArrowRight') trainLookKeys.right = true;
+    return;
+  }
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.key === 'f' || e.key === 'F') {
+    setFullScreenUI(!document.body.classList.contains('ui-hidden'));
+  } else if (e.key === 'Escape' && document.body.classList.contains('ui-hidden')) {
+    setFullScreenUI(false);
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'ArrowLeft') trainLookKeys.left = false;
+  if (e.key === 'ArrowRight') trainLookKeys.right = false;
+});
+
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && document.body.classList.contains('ui-hidden')) {
+    document.body.classList.remove('ui-hidden');
+  }
+});
+
+// Mobile / Collapse toggle
+const controlPanel = document.getElementById('control-panel');
+document.getElementById('toggle-panel-btn').addEventListener('click', () => {
+  controlPanel.classList.toggle('collapsed');
+});
+
+// Resize Handler
+window.addEventListener('resize', () => {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  bloomPass.setSize(w, h);
+});
+
+// Animation Loop & FPS Counter
+const clock = new THREE.Clock();
+let frameCount = 0;
+let fpsAccum = 0;
+const fpsDisplay = document.getElementById('fps-display');
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const elapsed = clock.elapsedTime;
+
+  frameCount++;
+  fpsAccum += dt;
+  if (fpsAccum >= 0.5) {
+    const fps = Math.round(frameCount / fpsAccum);
+    fpsDisplay.textContent = `${fps} FPS`;
+    frameCount = 0;
+    fpsAccum = 0;
+  }
+
+  if (currentLights) {
+    currentLights.update(elapsed, state.lightEffect, state.lightGlow / 100);
+  }
+
+  if (currentTopper) {
+    currentTopper.rotation.y = Math.sin(elapsed * 0.6) * 0.15;
+    if (currentTopper.userData.update) {
+      currentTopper.userData.update(elapsed, dt);
+    }
+  }
+
+  if (currentOrnaments && currentOrnaments.userData.update) {
+    currentOrnaments.userData.update(elapsed, dt);
+  }
+
+  if (currentTrain) {
+    currentTrain.update(dt);
+  }
+
+  if (currentVillage) {
+    currentVillage.update(dt);
+    const inFirstPerson =
+      (state.villageTrainView && state.villageTrain) ||
+      (state.villageCoasterView && state.villageCoaster);
+    if (inFirstPerson) {
+      const lookSpeed = 1.45; // rad/s
+      if (trainLookKeys.left) trainViewYaw += lookSpeed * dt;
+      if (trainLookKeys.right) trainViewYaw -= lookSpeed * dt;
+      const maxYaw = Math.PI / 4; // 45 degrees in both directions
+      trainViewYaw = THREE.MathUtils.clamp(trainViewYaw, -maxYaw, maxYaw);
+
+      const pose = state.villageCoasterView
+        ? currentVillage.getCoasterCameraPose(trainViewYaw)
+        : currentVillage.getTrainCameraPose(trainViewYaw);
+      if (pose) {
+        if (pose.up) camera.up.copy(pose.up);
+        else camera.up.set(0, 1, 0);
+        camera.position.copy(pose.position);
+        camera.lookAt(pose.target);
+      }
+    }
+  }
+
+  if (!state.villageTrainView && !state.villageCoasterView) {
+    controls.update();
+  }
+
+  if (currentFire) {
+    currentFire.update(elapsed, dt);
+  }
+
+  if (state.snowEnabled) {
+    const posAttr = snowGeo.attributes.position;
+    for (let i = 0; i < SNOW_COUNT; i++) {
+      let y = posAttr.getY(i) - snowSpeeds[i] * dt;
+      if (y < 0) y = 9;
+      posAttr.setY(i, y);
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  if (state.bloomEnabled) {
+    composer.render();
+  } else {
+    renderer.render(scene, camera);
+  }
+}
+
+animate();
