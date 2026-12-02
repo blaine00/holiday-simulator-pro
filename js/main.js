@@ -451,6 +451,10 @@ function syncUIFromDefaults() {
   setChk('village-train', state.villageTrain);
   setChk('village-tunnel', state.villageTunnel);
   setChk('village-coaster', state.villageCoaster);
+  setVal('view-mode-select', state.viewMode);
+  setVal('cinematic-duration-select', state.cinematicDuration);
+  document.getElementById('cinematic-duration-row').style.display =
+    state.viewMode === 'cinematic' ? 'flex' : 'none';
   setChk('coaster-hills', state.coasterHills);
   setChk('coaster-loops', state.coasterLoops);
   setChk('coaster-corkscrews', state.coasterCorkscrews);
@@ -681,93 +685,139 @@ document.getElementById('panel-tabs').addEventListener('click', (e) => {
   document.getElementById('tab-village').classList.toggle('active', tab === 'village');
 });
 
-// Village Controls
+// View Panel & Cinematic Crossfade System
+const viewModeSelectEl = document.getElementById('view-mode-select');
+const cinematicDurationRowEl = document.getElementById('cinematic-duration-row');
+const cinematicDurationSelectEl = document.getElementById('cinematic-duration-select');
+const viewWarningEl = document.getElementById('view-warning');
+const crossfadeOverlayEl = document.getElementById('crossfade-overlay');
+
 const villageEnabledEl = document.getElementById('village-enabled');
 const villageControlsEl = document.getElementById('village-controls');
 const villageItemsControlsEl = document.getElementById('village-items-controls');
 const villageTrainOptionsEl = document.getElementById('village-train-options');
-const villageTrainViewEl = document.getElementById('village-train-view');
 const villageCoasterOptionsEl = document.getElementById('village-coaster-options');
-const villageCoasterViewEl = document.getElementById('village-coaster-view');
 
 let savedCamPos = null;
 let savedCamTarget = null;
 let trainViewYaw = 0;
 const trainLookKeys = { left: false, right: false };
 
-function setTrainViewMode(enabled) {
-  if (enabled && (!state.villageEnabled || !state.villageTrain)) {
-    enabled = false;
-  }
-  if (enabled && state.villageCoasterView) {
-    setCoasterViewMode(false);
-  }
-  state.villageTrainView = enabled;
-  villageTrainViewEl.checked = enabled;
-  trainViewYaw = 0;
-  trainLookKeys.left = false;
-  trainLookKeys.right = false;
+// Cinematic state
+const CROSSFADE_HALF_DURATION = 0.45;
+let cinematicShots = ['low-upward', 'detail-pan', 'wide-orbit'];
+let cinematicIdx = 0;
+let cinematicTimer = 0;
+let cinematicAngle = 0;
+let fadePhase = 'idle'; // 'idle' | 'out' | 'in'
+let fadeProgress = 0;
+let pendingShotAction = null;
 
-  if (enabled) {
-    if (!savedCamPos) {
-      savedCamPos = camera.position.clone();
-      savedCamTarget = controls.target.clone();
+function buildCinematicShots() {
+  const shots = ['low-upward', 'detail-pan', 'wide-orbit'];
+  if (state.villageEnabled && state.villageTrain) shots.push('train');
+  if (state.villageEnabled && state.villageCoaster) shots.push('coaster');
+  cinematicShots = shots;
+  if (cinematicIdx >= cinematicShots.length) cinematicIdx = 0;
+}
+
+function triggerCrossfade(onMidpoint) {
+  pendingShotAction = onMidpoint;
+  fadePhase = 'out';
+  fadeProgress = 0;
+}
+
+function showViewWarning(msg) {
+  viewWarningEl.textContent = msg;
+  viewWarningEl.classList.add('visible');
+}
+
+function clearViewWarning() {
+  viewWarningEl.textContent = '';
+  viewWarningEl.classList.remove('visible');
+}
+
+function applyViewMode(mode, withCrossfade = false) {
+  const hasTrain = state.villageEnabled && state.villageTrain;
+  const hasCoaster = state.villageEnabled && state.villageCoaster;
+
+  if (mode === 'train' && !hasTrain) {
+    showViewWarning(
+      'Train is not currently enabled. You can enable it from the "Village" tab of the "Attributes Panel".'
+    );
+    viewModeSelectEl.value = state.viewMode;
+    return;
+  }
+  if (mode === 'coaster' && !hasCoaster) {
+    showViewWarning(
+      'Roller Coaster is not currently enabled. You can enable it from the "Village" tab of the "Attributes Panel".'
+    );
+    viewModeSelectEl.value = state.viewMode;
+    return;
+  }
+
+  clearViewWarning();
+
+  const doSwitch = () => {
+    const wasFree = state.viewMode === 'free-roam';
+    state.viewMode = mode;
+    viewModeSelectEl.value = mode;
+    cinematicDurationRowEl.style.display = mode === 'cinematic' ? 'flex' : 'none';
+    if (currentVillage) currentVillage.group.visible = true;
+    trainViewYaw = 0;
+    trainLookKeys.left = false;
+    trainLookKeys.right = false;
+
+    if (mode === 'free-roam') {
+      controls.enabled = true;
+      camera.up.set(0, 1, 0);
+      if (savedCamPos && savedCamTarget) {
+        camera.position.copy(savedCamPos);
+        controls.target.copy(savedCamTarget);
+        controls.update();
+        savedCamPos = null;
+        savedCamTarget = null;
+      }
+    } else {
+      if (wasFree || !savedCamPos) {
+        savedCamPos = camera.position.clone();
+        savedCamTarget = controls.target.clone();
+      }
+      controls.enabled = false;
+      camera.up.set(0, 1, 0);
+      if (mode === 'cinematic') {
+        buildCinematicShots();
+        cinematicIdx = 0;
+        cinematicTimer = 0;
+        cinematicAngle = 0;
+      }
     }
-    controls.enabled = false;
-    camera.up.set(0, 1, 0);
-  } else if (!state.villageCoasterView) {
-    controls.enabled = true;
-    camera.up.set(0, 1, 0);
-    if (savedCamPos && savedCamTarget) {
-      camera.position.copy(savedCamPos);
-      controls.target.copy(savedCamTarget);
-      controls.update();
-      savedCamPos = null;
-      savedCamTarget = null;
-    }
+  };
+
+  if (withCrossfade) {
+    triggerCrossfade(doSwitch);
+  } else {
+    doSwitch();
   }
 }
 
-function setCoasterViewMode(enabled) {
-  if (enabled && (!state.villageEnabled || !state.villageCoaster)) {
-    enabled = false;
-  }
-  if (enabled && state.villageTrainView) {
-    setTrainViewMode(false);
-  }
-  state.villageCoasterView = enabled;
-  villageCoasterViewEl.checked = enabled;
-  trainViewYaw = 0;
-  trainLookKeys.left = false;
-  trainLookKeys.right = false;
+viewModeSelectEl.addEventListener('change', (e) => {
+  applyViewMode(e.target.value, e.target.value === 'cinematic');
+});
 
-  if (enabled) {
-    if (!savedCamPos) {
-      savedCamPos = camera.position.clone();
-      savedCamTarget = controls.target.clone();
-    }
-    controls.enabled = false;
-  } else if (!state.villageTrainView) {
-    controls.enabled = true;
-    camera.up.set(0, 1, 0);
-    if (savedCamPos && savedCamTarget) {
-      camera.position.copy(savedCamPos);
-      controls.target.copy(savedCamTarget);
-      controls.update();
-      savedCamPos = null;
-      savedCamTarget = null;
-    }
-  }
-}
+cinematicDurationSelectEl.addEventListener('change', (e) => {
+  state.cinematicDuration = Number(e.target.value) || 6.5;
+  cinematicTimer = 0;
+});
 
 villageEnabledEl.addEventListener('change', (e) => {
   state.villageEnabled = e.target.checked;
   villageControlsEl.classList.toggle('disabled', !state.villageEnabled);
   villageItemsControlsEl.classList.toggle('disabled', !state.villageEnabled);
-  if (!state.villageEnabled) {
-    if (state.villageTrainView) setTrainViewMode(false);
-    if (state.villageCoasterView) setCoasterViewMode(false);
+  if (!state.villageEnabled && (state.viewMode === 'train' || state.viewMode === 'coaster')) {
+    applyViewMode('free-roam');
   }
+  if (state.viewMode === 'cinematic') buildCinematicShots();
   rebuildVillage();
 });
 
@@ -845,9 +895,10 @@ document.getElementById('village-lamps').addEventListener('change', (e) => {
 document.getElementById('village-train').addEventListener('change', (e) => {
   state.villageTrain = e.target.checked;
   villageTrainOptionsEl.style.display = state.villageTrain ? 'flex' : 'none';
-  if (!state.villageTrain && state.villageTrainView) {
-    setTrainViewMode(false);
+  if (!state.villageTrain && state.viewMode === 'train') {
+    applyViewMode('free-roam');
   }
+  if (state.viewMode === 'cinematic') buildCinematicShots();
   rebuildVillage();
 });
 
@@ -856,21 +907,14 @@ document.getElementById('village-tunnel').addEventListener('change', (e) => {
   rebuildVillage();
 });
 
-villageTrainViewEl.addEventListener('change', (e) => {
-  setTrainViewMode(e.target.checked);
-});
-
 document.getElementById('village-coaster').addEventListener('change', (e) => {
   state.villageCoaster = e.target.checked;
   villageCoasterOptionsEl.style.display = state.villageCoaster ? 'flex' : 'none';
-  if (!state.villageCoaster && state.villageCoasterView) {
-    setCoasterViewMode(false);
+  if (!state.villageCoaster && state.viewMode === 'coaster') {
+    applyViewMode('free-roam');
   }
+  if (state.viewMode === 'cinematic') buildCinematicShots();
   rebuildVillage();
-});
-
-villageCoasterViewEl.addEventListener('change', (e) => {
-  setCoasterViewMode(e.target.checked);
 });
 
 [
@@ -913,7 +957,7 @@ document.getElementById('fullscreen-btn').addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if ((state.villageTrainView || state.villageCoasterView) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+  if ((state.viewMode === 'train' || state.viewMode === 'coaster') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     e.preventDefault();
     if (e.key === 'ArrowLeft') trainLookKeys.left = true;
     if (e.key === 'ArrowRight') trainLookKeys.right = true;
@@ -939,9 +983,9 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 // Mobile / Collapse toggle
-const controlPanel = document.getElementById('control-panel');
+const rightDock = document.getElementById('right-dock');
 document.getElementById('toggle-panel-btn').addEventListener('click', () => {
-  controlPanel.classList.toggle('collapsed');
+  rightDock.classList.toggle('collapsed');
 });
 
 // Resize Handler
@@ -996,29 +1040,123 @@ function animate() {
 
   if (currentVillage) {
     currentVillage.update(dt);
-    const inFirstPerson =
-      (state.villageTrainView && state.villageTrain) ||
-      (state.villageCoasterView && state.villageCoaster);
-    if (inFirstPerson) {
-      const lookSpeed = 1.45; // rad/s
-      if (trainLookKeys.left) trainViewYaw += lookSpeed * dt;
-      if (trainLookKeys.right) trainViewYaw -= lookSpeed * dt;
-      const maxYaw = Math.PI / 4; // 45 degrees in both directions
-      trainViewYaw = THREE.MathUtils.clamp(trainViewYaw, -maxYaw, maxYaw);
+  }
 
-      const pose = state.villageCoasterView
-        ? currentVillage.getCoasterCameraPose(trainViewYaw)
-        : currentVillage.getTrainCameraPose(trainViewYaw);
-      if (pose) {
-        if (pose.up) camera.up.copy(pose.up);
-        else camera.up.set(0, 1, 0);
-        camera.position.copy(pose.position);
-        camera.lookAt(pose.target);
+  // Crossfade Overlay Update
+  if (fadePhase === 'out') {
+    fadeProgress += dt / CROSSFADE_HALF_DURATION;
+    if (fadeProgress >= 1) {
+      fadeProgress = 1;
+      crossfadeOverlayEl.style.opacity = '1';
+      if (pendingShotAction) {
+        pendingShotAction();
+        pendingShotAction = null;
       }
+      fadePhase = 'in';
+      fadeProgress = 0;
+    } else {
+      crossfadeOverlayEl.style.opacity = String(fadeProgress);
+    }
+  } else if (fadePhase === 'in') {
+    fadeProgress += dt / CROSSFADE_HALF_DURATION;
+    if (fadeProgress >= 1) {
+      crossfadeOverlayEl.style.opacity = '0';
+      fadePhase = 'idle';
+      fadeProgress = 0;
+    } else {
+      crossfadeOverlayEl.style.opacity = String(1 - fadeProgress);
     }
   }
 
-  if (!state.villageTrainView && !state.villageCoasterView) {
+  // Camera View Mode Update
+  if (state.viewMode === 'train' && currentVillage && state.villageTrain) {
+    const lookSpeed = 1.45;
+    if (trainLookKeys.left) trainViewYaw += lookSpeed * dt;
+    if (trainLookKeys.right) trainViewYaw -= lookSpeed * dt;
+    const maxYaw = Math.PI / 4;
+    trainViewYaw = THREE.MathUtils.clamp(trainViewYaw, -maxYaw, maxYaw);
+    const pose = currentVillage.getTrainCameraPose(trainViewYaw);
+    if (pose) {
+      camera.up.set(0, 1, 0);
+      camera.position.copy(pose.position);
+      camera.lookAt(pose.target);
+    }
+  } else if (state.viewMode === 'coaster' && currentVillage && state.villageCoaster) {
+    const lookSpeed = 1.45;
+    if (trainLookKeys.left) trainViewYaw += lookSpeed * dt;
+    if (trainLookKeys.right) trainViewYaw -= lookSpeed * dt;
+    const maxYaw = Math.PI / 4;
+    trainViewYaw = THREE.MathUtils.clamp(trainViewYaw, -maxYaw, maxYaw);
+    const pose = currentVillage.getCoasterCameraPose(trainViewYaw);
+    if (pose) {
+      camera.up.copy(pose.up);
+      camera.position.copy(pose.position);
+      camera.lookAt(pose.target);
+    }
+  } else if (state.viewMode === 'cinematic') {
+    const shotDuration = state.cinematicDuration || 6.5;
+    const shot = cinematicShots[cinematicIdx] || 'low-upward';
+
+    // Hide the whole village only during the low-angle upward shot
+    if (currentVillage) {
+      currentVillage.group.visible = shot !== 'low-upward';
+    }
+
+    cinematicTimer += dt;
+    // Calm, slower rotation during the downward detail pan
+    cinematicAngle += dt * (shot === 'detail-pan' ? 0.035 : 0.2);
+
+    if (cinematicTimer >= shotDuration && fadePhase === 'idle') {
+      triggerCrossfade(() => {
+        cinematicTimer = 0;
+        buildCinematicShots();
+        cinematicIdx = (cinematicIdx + 1) % cinematicShots.length;
+        cinematicAngle = Math.random() * Math.PI * 2;
+      });
+    }
+
+    if (shot === 'train' && currentVillage && state.villageTrain) {
+      const pose = currentVillage.getTrainCameraPose(0);
+      if (pose) {
+        camera.up.set(0, 1, 0);
+        camera.position.copy(pose.position);
+        camera.lookAt(pose.target);
+      }
+    } else if (shot === 'coaster' && currentVillage && state.villageCoaster) {
+      const pose = currentVillage.getCoasterCameraPose(0);
+      if (pose) {
+        camera.up.copy(pose.up);
+        camera.position.copy(pose.position);
+        camera.lookAt(pose.target);
+      }
+    } else if (shot === 'low-upward') {
+      camera.up.set(0, 1, 0);
+      const r = 4.6;
+      camera.position.set(Math.cos(cinematicAngle) * r, 0.88, Math.sin(cinematicAngle) * r);
+      camera.lookAt(0, 3.85, 0);
+    } else if (shot === 'detail-pan') {
+      camera.up.set(0, 1, 0);
+      // Very slow ~28s downward pan; eases smoothly to a stop at the bottom without resetting
+      const rawT = THREE.MathUtils.clamp(cinematicTimer / 28.0, 0, 1);
+      const frac =
+        rawT < 0.75
+          ? rawT
+          : 0.75 + 0.25 * Math.sin(((rawT - 0.75) / 0.25) * (Math.PI / 2));
+      const y = THREE.MathUtils.lerp(4.45, 1.85, frac);
+      const r = THREE.MathUtils.lerp(2.2, 2.9, frac);
+      camera.position.set(Math.cos(cinematicAngle) * r, y, Math.sin(cinematicAngle) * r);
+      camera.lookAt(0, y - 0.12, 0);
+    } else {
+      // wide-orbit
+      camera.up.set(0, 1, 0);
+      const r = state.villageEnabled ? 11.2 : 9.4;
+      camera.position.set(Math.cos(cinematicAngle) * r, 3.85, Math.sin(cinematicAngle) * r);
+      camera.lookAt(0, 2.7, 0);
+    }
+  } else {
+    if (currentVillage && !currentVillage.group.visible) {
+      currentVillage.group.visible = true;
+    }
     controls.update();
   }
 

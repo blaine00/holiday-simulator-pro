@@ -22,13 +22,16 @@
     Full screen mode — press <kbd>F</kbd> or <kbd>Esc</kbd> to show controls
   </div>
 
+  <!-- Smooth Crossfade Overlay for Cinematic View -->
+  <div id="crossfade-overlay" class="crossfade-overlay" aria-hidden="true"></div>
+
   <!-- Top-left title & performance badge -->
   <header class="hud-header">
     <div class="brand">
       <span class="brand-icon" aria-hidden="true">🎄</span>
       <div>
         <h1>Holiday Simulator Pro</h1>
-        <p class="subtitle">Procedural 3D WebGL Studio</p>
+        <p class="subtitle">Version 0.9.0</p>
       </div>
     </div>
     <div class="hud-actions">
@@ -48,9 +51,36 @@
     ☰ Controls
   </button>
 
-  <!-- Main Control Panel -->
-  <aside class="control-panel" id="control-panel">
-    <div class="panel-tabs" id="panel-tabs" role="tablist">
+  <!-- Right Dock: View Panel + Attributes Panel -->
+  <div class="right-dock" id="right-dock">
+    <!-- View Panel -->
+    <section class="view-panel" id="view-panel" aria-label="View Panel">
+      <div class="view-panel-row">
+        <span class="panel-kicker">View Panel</span>
+        <select id="view-mode-select" class="select-input">
+          <option value="free-roam" selected>Free Roam</option>
+          <option value="train">Train View</option>
+          <option value="coaster">Roller Coaster View</option>
+          <option value="cinematic">Cinematic View</option>
+        </select>
+      </div>
+      <div class="view-panel-row" id="cinematic-duration-row" style="display: none;">
+        <span class="label">Scene Duration</span>
+        <select id="cinematic-duration-select" class="select-input">
+          <option value="4">4 seconds</option>
+          <option value="6.5" selected>6.5 seconds</option>
+          <option value="10">10 seconds</option>
+          <option value="15">15 seconds</option>
+          <option value="20">20 seconds</option>
+        </select>
+      </div>
+      <div id="view-warning" class="view-warning" role="status" aria-live="polite"></div>
+    </section>
+
+    <!-- Attributes Panel -->
+    <aside class="control-panel" id="control-panel">
+      <div class="attributes-header">Attributes Panel</div>
+      <div class="panel-tabs" id="panel-tabs" role="tablist">
       <button class="tab-btn active" data-tab="tree" role="tab" aria-selected="true">🎄 Tree</button>
       <button class="tab-btn" data-tab="village" role="tab" aria-selected="false">🏘️ Village</button>
     </div>
@@ -456,20 +486,10 @@
                 <input type="checkbox" id="village-tunnel" />
                 <span>🧱 Brick Tunnel</span>
               </label>
-              <label class="checkbox-pill">
-                <input type="checkbox" id="village-train-view" />
-                <span>🎥 Train View Mode</span>
-              </label>
             </div>
 
             <div id="village-coaster-options" class="control-row-col" style="display: none; margin-top: 8px; padding-left: 4px;">
-              <div class="extras-grid">
-                <label class="checkbox-pill">
-                  <input type="checkbox" id="village-coaster-view" />
-                  <span>🎥 Coaster View Mode</span>
-                </label>
-              </div>
-              <span class="label" style="margin-top: 4px;">Coaster Elements</span>
+              <span class="label" style="margin-top: 2px;">Coaster Elements</span>
               <div class="extras-grid">
                 <label class="checkbox-pill">
                   <input type="checkbox" id="coaster-hills" checked />
@@ -503,6 +523,7 @@
       <span>Drag to orbit • Scroll to zoom • Press <kbd>F</kbd> for Full Screen</span>
     </footer>
   </aside>
+  </div>
 
   <script type="module" src="js/main.js"></script>
 </body>
