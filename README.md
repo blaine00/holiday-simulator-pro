@@ -6,6 +6,15 @@ An interactive, procedural 3D holiday scene simulator built with **Three.js**. M
 
 ---
 
+## AI Usage Disclosure and Guildlines
+
+Because I understand some people have concerns with the use of AI in projects, I try to be upfront about my use of AI so that you can decide whether or not to use, share, or contribute to the project based on your own ethical guidelines.
+- Most of the code in the project was produced by AI in an iterative fashion through the use of prompts.
+- The code in this project is NOT guarenteed to have been closely reviewed by a human.
+- Images and graphics are mostly produced at run-time using randomized procedural functions.
+- There are no image or sound files in the project that are the result of generative AI.
+- AI generated contributions are welcomed.
+
 ## Features
 
 - **Procedural 3D Christmas Tree**: Multiple species, foliage color presets, detail levels, animated string lights, garlands, tree skirts, presents, and toppers (including a Gold Star, Ruby Finial, Crystal Snowflake, Waterfall, Spinning Disco Ball, and Satin Bow).
