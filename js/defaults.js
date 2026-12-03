@@ -80,4 +80,29 @@ export const DEFAULTS = {
   coasterCorkscrews: true,
   coasterTurns: true,
   coasterHelix: false,
+
+  // Background
+  backgroundType: 'default', // 'default' | 'mountain-vista' | 'forest-escape' | 'cozy-room' | 'gradient'
+  backgroundSeed: 2026,
+  backgroundDistance: 16, // 8..36 (m) flat clearing radius
+  backgroundTimeOfDay: 'sunset', // 'dawn' | 'day' | 'sunset' | 'night'
+  backgroundWeather: 'clear', // 'clear' | 'cloudy' | 'foggy' | 'snowy'
+  backgroundGradient: 'aurora', // 'aurora' | 'sunset-glow' | 'winter-frost' | 'cozy-hearth' | 'midnight-sky'
+  backgroundGradientSurface: 'reflective', // 'reflective' | 'snow' | 'grass' | 'wood' | 'stone' | 'gradient-match' | 'studio'
+  forestStyle: 'sparse', // 'sparse' | 'deep'
+  forestRocks: true,
+  forestLogs: true,
+  forestStumps: true,
+  forestFerns: true,
+  forestSunbeams: true,
+  roomFireplace: true,
+  roomFurniture: true,
+  roomBookshelves: true,
+  roomWindow: true,
+  roomLamps: true,
+  roomTwoStory: true,
+  roomDog: true,
+  roomPlant: true,
+  roomOutsideMountains: true,
+  roomOutsideTrees: true,
 };

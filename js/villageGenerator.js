@@ -1247,6 +1247,7 @@ export function generateChristmasVillage({
     const topGeo = createRingGeometry(innerRadius + 0.02, outerRadius - 0.02, 0.018);
     const topTex = surface === 'grass' ? createGrassTexture() : createSnowSurfaceTexture();
     const topMat = new THREE.MeshStandardMaterial({
+      color: surface === 'snow' ? '#c8d6e2' : '#ffffff',
       map: topTex,
       roughness: surface === 'snow' ? 0.92 : 0.85,
       metalness: 0.0,

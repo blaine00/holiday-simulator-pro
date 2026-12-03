@@ -31,7 +31,7 @@
       <span class="brand-icon" aria-hidden="true">🎄</span>
       <div>
         <h1>Holiday Simulator Pro</h1>
-        <p class="subtitle">Version 0.9.0</p>
+        <p class="subtitle">Version 0.9.1</p>
       </div>
     </div>
     <div class="hud-actions">
@@ -81,9 +81,10 @@
     <aside class="control-panel" id="control-panel">
       <div class="attributes-header">Attributes Panel</div>
       <div class="panel-tabs" id="panel-tabs" role="tablist">
-      <button class="tab-btn active" data-tab="tree" role="tab" aria-selected="true">🎄 Tree</button>
-      <button class="tab-btn" data-tab="village" role="tab" aria-selected="false">🏘️ Village</button>
-    </div>
+        <button class="tab-btn active" data-tab="tree" role="tab" aria-selected="true">🎄 Tree</button>
+        <button class="tab-btn" data-tab="village" role="tab" aria-selected="false">🏘️ Village</button>
+        <button class="tab-btn" data-tab="background" role="tab" aria-selected="false">🏔️ Background</button>
+      </div>
     <div class="panel-scroll">
       <div id="tab-tree" class="tab-content active">
 
@@ -317,10 +318,6 @@
             <span>🚂 Train Set</span>
           </label>
           <label class="checkbox-pill">
-            <input type="checkbox" id="snow-enabled" checked />
-            <span>❄ Gentle Snow</span>
-          </label>
-          <label class="checkbox-pill">
             <input type="checkbox" id="auto-rotate" />
             <span>⟳ Auto-Rotate</span>
           </label>
@@ -512,6 +509,176 @@
                   <span>🌪️ Helix</span>
                 </label>
               </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Background Tab -->
+      <div id="tab-background" class="tab-content">
+        <section class="control-section">
+          <h2>Background Style</h2>
+          <div class="segmented" id="bg-type-selector">
+            <button class="seg-btn active" data-bg-type="default">Studio</button>
+            <button class="seg-btn" data-bg-type="mountain-vista">Mountain Vista</button>
+            <button class="seg-btn" data-bg-type="forest-escape">Forest Escape</button>
+            <button class="seg-btn" data-bg-type="cozy-room">Cozy Room</button>
+            <button class="seg-btn" data-bg-type="gradient">Gradient</button>
+          </div>
+        </section>
+
+        <!-- Snow Toggle for Studio & Gradient Backgrounds -->
+        <section class="control-section" id="bg-simple-snow">
+          <label class="checkbox-pill">
+            <input type="checkbox" id="snow-enabled" checked />
+            <span>❄ Gentle Snow</span>
+          </label>
+        </section>
+
+        <!-- 3D Environment Options (Mountain Vista, Forest Escape & Cozy Living Room) -->
+        <section class="control-section" id="bg-env-options" style="display: none;">
+          <div class="section-header">
+            <h2 id="bg-env-title">Mountain Vista</h2>
+            <button id="bg-regenerate-btn" class="btn-secondary btn-small" title="Generate new terrain and layout">
+              ↻ New Terrain
+            </button>
+          </div>
+          <div class="lights-controls">
+            <label class="slider-row">
+              <span id="bg-distance-label">Background Distance</span>
+              <input type="range" id="bg-distance" min="8" max="36" step="1" value="16" />
+              <span class="val" id="bg-distance-val">16 m</span>
+            </label>
+
+            <div class="control-row" id="bg-tod-row">
+              <span class="label">Time of Day</span>
+              <select id="bg-time-of-day" class="select-input">
+                <option value="dawn">Dawn / Sunrise</option>
+                <option value="day">Crisp Day</option>
+                <option value="sunset" selected>Golden Sunset</option>
+                <option value="night">Starry Night</option>
+              </select>
+            </div>
+
+            <div class="control-row" id="bg-weather-row">
+              <span class="label">Weather</span>
+              <select id="bg-weather" class="select-input">
+                <option value="clear" selected>Clear</option>
+                <option value="cloudy">Cloudy</option>
+                <option value="foggy">Misty / Foggy</option>
+                <option value="snowy">Snowy</option>
+              </select>
+            </div>
+
+            <div id="bg-forest-elements" style="display: none; margin-top: 6px;">
+              <div class="control-row" style="margin-bottom: 8px;">
+                <span class="label">Forest Density</span>
+                <select id="bg-forest-style" class="select-input">
+                  <option value="sparse" selected>Sparse Forest</option>
+                  <option value="deep">Deep Forest</option>
+                </select>
+              </div>
+              <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500;">Forest Elements</div>
+              <div class="coaster-toggles">
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-forest-rocks" checked />
+                  <span>🪨 Rocks</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-forest-logs" checked />
+                  <span>🪵 Logs</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-forest-stumps" checked />
+                  <span>🌲 Stumps</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-forest-ferns" checked />
+                  <span>🌿 Ferns</span>
+                </label>
+                <label class="checkbox-pill" id="bg-forest-sunbeams-pill" style="display: none;">
+                  <input type="checkbox" id="bg-forest-sunbeams" checked />
+                  <span>☀️ Sunbeams</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="bg-room-elements" style="display: none; margin-top: 6px;">
+              <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 6px; font-weight: 500;">Living Room Elements</div>
+              <div class="coaster-toggles">
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-fireplace" checked />
+                  <span>🔥 Fireplace</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-furniture" checked />
+                  <span>🛋️ Sofa &amp; Rug</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-bookshelves" checked />
+                  <span>📚 Bookshelves</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-window" checked />
+                  <span>🪟 Night Window</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-lamps" checked />
+                  <span>💡 Cozy Lamps</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-two-story" checked />
+                  <span>🏠 2 Story</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-dog" checked />
+                  <span>🐕 Sleeping Dog</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-plant" checked />
+                  <span>🪴 Potted Plant</span>
+                </label>
+              </div>
+              <div style="font-size: 11px; color: var(--text-muted); margin: 8px 0 6px; font-weight: 500;">Outside Windows (3D)</div>
+              <div class="coaster-toggles">
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-outside-mountains" checked />
+                  <span>🏔️ Mountains</span>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="bg-room-outside-trees" checked />
+                  <span>🌲 Trees</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Gradient Options -->
+        <section class="control-section" id="bg-gradient-options" style="display: none;">
+          <h2>Gradient Presets</h2>
+          <div class="lights-controls">
+            <div class="control-row">
+              <span class="label">Preset</span>
+              <select id="bg-gradient-preset" class="select-input">
+                <option value="aurora" selected>Northern Lights</option>
+                <option value="sunset-glow">Warm Sunset</option>
+                <option value="winter-frost">Winter Frost</option>
+                <option value="cozy-hearth">Cozy Hearth</option>
+                <option value="midnight-sky">Midnight Sky</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <span class="label">Floor Surface</span>
+              <select id="bg-gradient-surface" class="select-input">
+                <option value="reflective" selected>✨ Reflective Ice</option>
+                <option value="snow">❄️ Snow</option>
+                <option value="grass">🌿 Mossy Grass</option>
+                <option value="wood">🪵 Warm Wood</option>
+                <option value="stone">🪨 Slate Stone</option>
+                <option value="gradient-match">🎨 Gradient Match</option>
+                <option value="studio">🌑 Dark Studio</option>
+              </select>
             </div>
           </div>
         </section>

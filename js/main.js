@@ -17,6 +17,12 @@ import {
 import { createTrainSet } from './trainGenerator.js';
 import { createTreeFire } from './fireEffect.js';
 import { generateChristmasVillage } from './villageGenerator.js';
+import {
+  generateMountainVista,
+  generateForestEscape,
+  generateCozyLivingRoom,
+  generateGradientBackground,
+} from './backgroundGenerator.js';
 import { DEFAULTS } from './defaults.js';
 
 // Application State (initialized from js/defaults.js)
@@ -50,7 +56,7 @@ const camera = new THREE.PerspectiveCamera(
   45,
   window.innerWidth / window.innerHeight,
   0.1,
-  100
+  220
 );
 camera.position.set(0, 3.3, 8.2);
 
@@ -72,9 +78,9 @@ composer.addPass(new RenderPass(scene, camera));
 
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.55,
+  0.50,
   0.42,
-  0.60
+  0.96
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
@@ -122,6 +128,7 @@ function updateRoomLighting(val) {
 updateRoomLighting(state.roomLight);
 
 // Studio Floor & Brass Stand
+let studioFloorMesh = null;
 function createBaseEnvironment() {
   const envGroup = new THREE.Group();
 
@@ -131,10 +138,10 @@ function createBaseEnvironment() {
     roughness: 0.88,
     metalness: 0.08,
   });
-  const floor = new THREE.Mesh(floorGeo, floorMat);
-  floor.rotation.x = -Math.PI / 2;
-  floor.receiveShadow = true;
-  envGroup.add(floor);
+  studioFloorMesh = new THREE.Mesh(floorGeo, floorMat);
+  studioFloorMesh.rotation.x = -Math.PI / 2;
+  studioFloorMesh.receiveShadow = true;
+  envGroup.add(studioFloorMesh);
 
   const standGeo = new THREE.CylinderGeometry(0.2, 0.28, 0.24, 16);
   const standMat = new THREE.MeshStandardMaterial({
@@ -186,6 +193,7 @@ let currentPresents = null;
 let currentTrain = null;
 let currentFire = null;
 let currentVillage = null;
+let currentBackground = null;
 
 function disposeObject(obj) {
   if (!obj) return;
@@ -385,6 +393,97 @@ function rebuildTree() {
   rebuildTrain();
   rebuildFire();
   rebuildVillage();
+  rebuildBackground();
+}
+
+function rebuildBackground() {
+  if (currentBackground) {
+    scene.remove(currentBackground.group);
+    currentBackground.dispose();
+    currentBackground = null;
+  }
+
+  if (studioFloorMesh) {
+    studioFloorMesh.visible = state.backgroundType === 'default';
+  }
+
+  if (
+    state.backgroundType === 'mountain-vista' ||
+    state.backgroundType === 'forest-escape' ||
+    state.backgroundType === 'cozy-room'
+  ) {
+    if (state.backgroundType === 'mountain-vista') {
+      currentBackground = generateMountainVista({
+        seed: state.backgroundSeed,
+        timeOfDay: state.backgroundTimeOfDay,
+        weather: state.backgroundWeather,
+        detail: state.detail,
+        distance: state.backgroundDistance,
+      });
+    } else if (state.backgroundType === 'forest-escape') {
+      currentBackground = generateForestEscape({
+        seed: state.backgroundSeed,
+        forestStyle: state.forestStyle,
+        timeOfDay: state.backgroundTimeOfDay,
+        weather: state.backgroundWeather,
+        detail: state.detail,
+        distance: state.backgroundDistance,
+        showRocks: state.forestRocks,
+        showLogs: state.forestLogs,
+        showStumps: state.forestStumps,
+        showFerns: state.forestFerns,
+        showSunbeams: state.forestSunbeams,
+      });
+    } else {
+      currentBackground = generateCozyLivingRoom({
+        seed: state.backgroundSeed,
+        distance: state.backgroundDistance,
+        timeOfDay: state.backgroundTimeOfDay,
+        weather: state.backgroundWeather,
+        detail: state.detail,
+        showFireplace: state.roomFireplace,
+        showFurniture: state.roomFurniture,
+        showBookshelves: state.roomBookshelves,
+        showWindow: state.roomWindow,
+        showLamps: state.roomLamps,
+        showTwoStory: state.roomTwoStory,
+        showDog: state.roomDog,
+        showPlant: state.roomPlant,
+        outsideMountains: state.roomOutsideMountains,
+        outsideTrees: state.roomOutsideTrees,
+      });
+    }
+    scene.add(currentBackground.group);
+
+    if (currentBackground.lighting) {
+      const l = currentBackground.lighting;
+      hemiLight.color.set(l.hemiSky);
+      hemiLight.groundColor.set(l.hemiGround);
+      hemiLight.intensity = l.hemiInt;
+      keyLight.color.set(l.keyColor);
+      keyLight.intensity = l.keyInt;
+    }
+    scene.fog.color.copy(currentBackground.fogColor);
+    scene.fog.density = currentBackground.fogDensity;
+  } else if (state.backgroundType === 'gradient') {
+    currentBackground = generateGradientBackground(
+      state.backgroundGradient,
+      state.backgroundGradientSurface
+    );
+    scene.add(currentBackground.group);
+    hemiLight.color.set('#b8d4ff');
+    hemiLight.groundColor.set('#1b2230');
+    keyLight.color.set('#fff5e4');
+    updateRoomLighting(state.roomLight);
+    scene.fog.color.copy(currentBackground.fogColor);
+    scene.fog.density = currentBackground.fogDensity;
+  } else {
+    hemiLight.color.set('#b8d4ff');
+    hemiLight.groundColor.set('#1b2230');
+    keyLight.color.set('#fff5e4');
+    scene.fog.density = 0.032;
+    updateRoomLighting(state.roomLight);
+  }
 }
 
 function syncUIFromDefaults() {
@@ -409,6 +508,33 @@ function syncUIFromDefaults() {
   setSeg('light-type-selector', 'lightType', state.lightType);
   setSeg('detail-preset-selector', 'detail', state.detail);
   setSeg('village-width-selector', 'villageWidth', state.villageWidth);
+  setSeg('bg-type-selector', 'bgType', state.backgroundType);
+
+  setVal('bg-distance', state.backgroundDistance);
+  const bgDistVal = document.getElementById('bg-distance-val');
+  if (bgDistVal) bgDistVal.textContent = `${state.backgroundDistance} m`;
+  setVal('bg-time-of-day', state.backgroundTimeOfDay);
+  setVal('bg-weather', state.backgroundWeather);
+  setVal('bg-gradient-preset', state.backgroundGradient);
+  setVal('bg-gradient-surface', state.backgroundGradientSurface);
+  setVal('bg-forest-style', state.forestStyle);
+  setChk('bg-forest-rocks', state.forestRocks);
+  setChk('bg-forest-logs', state.forestLogs);
+  setChk('bg-forest-stumps', state.forestStumps);
+  setChk('bg-forest-ferns', state.forestFerns);
+  setChk('bg-forest-sunbeams', state.forestSunbeams);
+  setChk('bg-room-fireplace', state.roomFireplace);
+  setChk('bg-room-furniture', state.roomFurniture);
+  setChk('bg-room-bookshelves', state.roomBookshelves);
+  setChk('bg-room-window', state.roomWindow);
+  setChk('bg-room-lamps', state.roomLamps);
+  setChk('bg-room-two-story', state.roomTwoStory);
+  setChk('bg-room-dog', state.roomDog);
+  setChk('bg-room-plant', state.roomPlant);
+  setChk('bg-room-outside-mountains', state.roomOutsideMountains);
+  setChk('bg-room-outside-trees', state.roomOutsideTrees);
+
+  updateBackgroundOptionsUI(state.backgroundType);
 
   setVal('topper-select', state.topperType);
   setVal('topper-glow', state.topperGlow);
@@ -683,6 +809,7 @@ document.getElementById('panel-tabs').addEventListener('click', (e) => {
   });
   document.getElementById('tab-tree').classList.toggle('active', tab === 'tree');
   document.getElementById('tab-village').classList.toggle('active', tab === 'village');
+  document.getElementById('tab-background').classList.toggle('active', tab === 'background');
 });
 
 // View Panel & Cinematic Crossfade System
@@ -930,6 +1057,106 @@ document.getElementById('village-coaster').addEventListener('change', (e) => {
   });
 });
 
+// Background Controls
+function updateBackgroundOptionsUI(bgType) {
+  const isEnvBg =
+    bgType === 'mountain-vista' || bgType === 'forest-escape' || bgType === 'cozy-room';
+  const bgEnvOptionsEl = document.getElementById('bg-env-options');
+  const bgEnvTitleEl = document.getElementById('bg-env-title');
+  const bgDistLabelEl = document.getElementById('bg-distance-label');
+  const bgTodRowEl = document.getElementById('bg-tod-row');
+  const bgWeatherRowEl = document.getElementById('bg-weather-row');
+  const bgForestElementsEl = document.getElementById('bg-forest-elements');
+  const bgRoomElementsEl = document.getElementById('bg-room-elements');
+  const bgGradientOptionsEl = document.getElementById('bg-gradient-options');
+  const bgSimpleSnowEl = document.getElementById('bg-simple-snow');
+
+  if (bgEnvOptionsEl) bgEnvOptionsEl.style.display = isEnvBg ? 'block' : 'none';
+  if (bgSimpleSnowEl) bgSimpleSnowEl.style.display = isEnvBg ? 'none' : 'block';
+  if (bgTodRowEl) bgTodRowEl.style.display = isEnvBg ? 'flex' : 'none';
+  if (bgWeatherRowEl) bgWeatherRowEl.style.display = isEnvBg ? 'flex' : 'none';
+  if (bgForestElementsEl) bgForestElementsEl.style.display = bgType === 'forest-escape' ? 'block' : 'none';
+  const sunbeamsPill = document.getElementById('bg-forest-sunbeams-pill');
+  if (sunbeamsPill) sunbeamsPill.style.display = state.forestStyle === 'deep' ? 'inline-flex' : 'none';
+  if (bgRoomElementsEl) bgRoomElementsEl.style.display = bgType === 'cozy-room' ? 'block' : 'none';
+  if (bgGradientOptionsEl) bgGradientOptionsEl.style.display = bgType === 'gradient' ? 'block' : 'none';
+  if (bgDistLabelEl) bgDistLabelEl.textContent = bgType === 'cozy-room' ? 'Room Size' : 'Background Distance';
+  if (bgEnvTitleEl) {
+    if (bgType === 'forest-escape') bgEnvTitleEl.textContent = 'Forest Escape';
+    else if (bgType === 'cozy-room') bgEnvTitleEl.textContent = 'Cozy Living Room';
+    else bgEnvTitleEl.textContent = 'Mountain Vista';
+  }
+}
+
+bindSegmented('bg-type-selector', 'bgType', (bgType) => {
+  state.backgroundType = bgType;
+  updateBackgroundOptionsUI(bgType);
+  rebuildBackground();
+});
+
+const bgDistanceEl = document.getElementById('bg-distance');
+const bgDistanceVal = document.getElementById('bg-distance-val');
+bgDistanceEl.addEventListener('input', (e) => {
+  state.backgroundDistance = Number(e.target.value);
+  bgDistanceVal.textContent = `${state.backgroundDistance} m`;
+});
+bgDistanceEl.addEventListener('change', () => {
+  rebuildBackground();
+});
+
+document.getElementById('bg-regenerate-btn').addEventListener('click', () => {
+  state.backgroundSeed = Math.floor(Math.random() * 1000000);
+  rebuildBackground();
+});
+
+document.getElementById('bg-time-of-day').addEventListener('change', (e) => {
+  state.backgroundTimeOfDay = e.target.value;
+  rebuildBackground();
+});
+
+document.getElementById('bg-weather').addEventListener('change', (e) => {
+  state.backgroundWeather = e.target.value;
+  rebuildBackground();
+});
+
+const bindToggleRebuild = (id, key) => {
+  document.getElementById(id).addEventListener('change', (e) => {
+    state[key] = e.target.checked;
+    rebuildBackground();
+  });
+};
+bindToggleRebuild('bg-forest-rocks', 'forestRocks');
+bindToggleRebuild('bg-forest-logs', 'forestLogs');
+bindToggleRebuild('bg-forest-stumps', 'forestStumps');
+bindToggleRebuild('bg-forest-ferns', 'forestFerns');
+bindToggleRebuild('bg-forest-sunbeams', 'forestSunbeams');
+bindToggleRebuild('bg-room-fireplace', 'roomFireplace');
+bindToggleRebuild('bg-room-furniture', 'roomFurniture');
+bindToggleRebuild('bg-room-bookshelves', 'roomBookshelves');
+bindToggleRebuild('bg-room-window', 'roomWindow');
+bindToggleRebuild('bg-room-lamps', 'roomLamps');
+bindToggleRebuild('bg-room-two-story', 'roomTwoStory');
+bindToggleRebuild('bg-room-dog', 'roomDog');
+bindToggleRebuild('bg-room-plant', 'roomPlant');
+bindToggleRebuild('bg-room-outside-mountains', 'roomOutsideMountains');
+bindToggleRebuild('bg-room-outside-trees', 'roomOutsideTrees');
+
+document.getElementById('bg-forest-style').addEventListener('change', (e) => {
+  state.forestStyle = e.target.value;
+  updateBackgroundOptionsUI(state.backgroundType);
+  rebuildBackground();
+});
+
+document.getElementById('bg-gradient-preset').addEventListener('change', (e) => {
+  state.backgroundGradient = e.target.value;
+  rebuildBackground();
+});
+
+document.getElementById('bg-gradient-surface').addEventListener('change', (e) => {
+  state.backgroundGradientSurface = e.target.value;
+  rebuildBackground();
+});
+
 // Full Screen & UI-Hidden Mode
 let toastTimer = null;
 const toastEl = document.getElementById('fullscreen-toast');
@@ -1164,10 +1391,23 @@ function animate() {
     currentFire.update(elapsed, dt);
   }
 
-  if (state.snowEnabled) {
+  if (currentBackground && currentBackground.update) {
+    currentBackground.update(dt);
+  }
+
+  const isEnvBg =
+    state.backgroundType === 'mountain-vista' ||
+    state.backgroundType === 'forest-escape' ||
+    state.backgroundType === 'cozy-room';
+  const showSnow = isEnvBg
+    ? Boolean(currentBackground && currentBackground.extraSnow)
+    : state.snowEnabled;
+  snowPoints.visible = showSnow;
+  if (showSnow) {
     const posAttr = snowGeo.attributes.position;
+    const speedMult = currentBackground && currentBackground.extraSnow ? 1.85 : 1.0;
     for (let i = 0; i < SNOW_COUNT; i++) {
-      let y = posAttr.getY(i) - snowSpeeds[i] * dt;
+      let y = posAttr.getY(i) - snowSpeeds[i] * speedMult * dt;
       if (y < 0) y = 9;
       posAttr.setY(i, y);
     }
