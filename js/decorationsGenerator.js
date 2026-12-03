@@ -370,6 +370,107 @@ export function createTreeTopper(type, position, treeMetadata = null) {
       }
       dropGeo.attributes.position.needsUpdate = true;
     };
+  } else if (type === 'disco') {
+    // Mirrored tile texture for the faceted disco ball
+    const tileCanvas = document.createElement('canvas');
+    tileCanvas.width = 256;
+    tileCanvas.height = 128;
+    const tCtx = tileCanvas.getContext('2d');
+    tCtx.fillStyle = '#1e293b';
+    tCtx.fillRect(0, 0, 256, 128);
+    const cols = 16;
+    const rows = 8;
+    const cw = 256 / cols;
+    const ch = 128 / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const shade = 200 + ((r * 7 + c * 13) % 5) * 12;
+        tCtx.fillStyle = `rgb(${shade}, ${shade + 4}, ${Math.min(255, shade + 10)})`;
+        tCtx.fillRect(c * cw + 1, r * ch + 1, cw - 2, ch - 2);
+      }
+    }
+    const discoTex = new THREE.CanvasTexture(tileCanvas);
+    discoTex.colorSpace = THREE.SRGBColorSpace;
+
+    const discoGeo = new THREE.SphereGeometry(0.24, 16, 10);
+    const discoMat = new THREE.MeshStandardMaterial({
+      color: '#f1f5f9',
+      map: discoTex,
+      emissive: '#94a3b8',
+      emissiveIntensity: 0.45,
+      roughness: 0.08,
+      metalness: 0.92,
+      flatShading: true,
+    });
+    const discoMesh = new THREE.Mesh(discoGeo, discoMat);
+    discoMesh.position.y = 0.27;
+    group.add(discoMesh);
+
+    // Subtle rotating colored disco light beams radiating from the ball
+    const beamRig = new THREE.Group();
+    beamRig.position.y = 0.27;
+    const beamColors = ['#38bdf8', '#f472b6', '#facc15', '#a78bfa', '#34d399', '#fb7185'];
+    for (let b = 0; b < 6; b++) {
+      const ang = (b / 6) * Math.PI * 2;
+      const beamGeo = new THREE.ConeGeometry(0.32, 2.2, 8, 1, true);
+      beamGeo.translate(0, -1.1, 0);
+      const beamMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(beamColors[b]).multiplyScalar(1.3),
+        transparent: true,
+        opacity: 0.09,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.rotation.z = 0.95 + (b % 2) * 0.35;
+      beam.rotation.y = ang;
+      beamRig.add(beam);
+    }
+    group.add(beamRig);
+
+    // Sparkling orbiting disco flecks
+    const sparkCount = 48;
+    const sparkPos = new Float32Array(sparkCount * 3);
+    const sparkCols = new Float32Array(sparkCount * 3);
+    const cTmp = new THREE.Color();
+    for (let s = 0; s < sparkCount; s++) {
+      const theta = (s / sparkCount) * Math.PI * 2;
+      const phi = (s % 5) * 0.45 - 0.9;
+      const r = 0.34 + (s % 3) * 0.14;
+      sparkPos[s * 3] = Math.cos(theta) * Math.cos(phi) * r;
+      sparkPos[s * 3 + 1] = Math.sin(phi) * r;
+      sparkPos[s * 3 + 2] = Math.sin(theta) * Math.cos(phi) * r;
+      cTmp.set(beamColors[s % beamColors.length]).multiplyScalar(1.6);
+      sparkCols[s * 3] = cTmp.r;
+      sparkCols[s * 3 + 1] = cTmp.g;
+      sparkCols[s * 3 + 2] = cTmp.b;
+    }
+    const sparkGeo = new THREE.BufferGeometry();
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+    sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCols, 3));
+    const sparkMat = new THREE.PointsMaterial({
+      size: 0.055,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
+    sparkPoints.position.y = 0.27;
+    group.add(sparkPoints);
+
+    addTwoSidedGlow(group, '#e0e7ff', 1.5, 3.6, 0.27);
+
+    group.userData.update = (elapsed, dt) => {
+      discoMesh.rotation.y += dt * 1.15;
+      beamRig.rotation.y -= dt * 0.85;
+      sparkPoints.rotation.y += dt * 0.65;
+      sparkPoints.rotation.x = Math.sin(elapsed * 0.9) * 0.12;
+    };
   } else if (type === 'bow') {
     const bowGeo = createBowGeometry(0.22);
     const bowMat = new THREE.MeshStandardMaterial({

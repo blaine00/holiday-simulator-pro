@@ -2227,6 +2227,41 @@ export function generateCozyLivingRoom({
     group.add(plant);
   }
 
+  // Outdoor Snowfall (strictly outside the living room walls so snow never falls indoors)
+  let outSnowGeo = null;
+  let outSnowSpeeds = null;
+  const OUT_SNOW_COUNT = 1200;
+  if (weather === 'snowy') {
+    outSnowGeo = new THREE.BufferGeometry();
+    const sPos = new Float32Array(OUT_SNOW_COUNT * 3);
+    outSnowSpeeds = new Float32Array(OUT_SNOW_COUNT);
+    for (let i = 0; i < OUT_SNOW_COUNT; i++) {
+      let x = 0;
+      let z = 0;
+      do {
+        x = (rng() - 0.5) * 92;
+        z = (rng() - 0.5) * 92;
+      } while (Math.abs(x) < halfW + 1.5 && Math.abs(z) < halfW + 1.5);
+      sPos[i * 3] = x;
+      sPos[i * 3 + 1] = rng() * 20;
+      sPos[i * 3 + 2] = z;
+      outSnowSpeeds[i] = 1.1 + rng() * 1.3;
+    }
+    outSnowGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+    group.add(
+      new THREE.Points(
+        outSnowGeo,
+        new THREE.PointsMaterial({
+          color: '#e8f4ff',
+          size: 0.14,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        })
+      )
+    );
+  }
+
   let elapsed = 0;
   const fogDensity =
     weather === 'foggy' ? 0.018 : weather === 'snowy' ? 0.012 : 0.006;
@@ -2242,12 +2277,21 @@ export function generateCozyLivingRoom({
     },
     fogColor: new THREE.Color(tod.fogColor),
     fogDensity,
-    extraSnow: weather === 'snowy',
+    extraSnow: false, // Indoor snowPoints stays hidden; snow is strictly outside windows
     update(dt) {
       elapsed += dt;
       for (const cl of clouds) {
         cl.mesh.position.x += cl.speed * dt;
         if (cl.mesh.position.x > 52) cl.mesh.position.x = -52;
+      }
+      if (outSnowGeo && outSnowSpeeds) {
+        const posAttr = outSnowGeo.attributes.position;
+        for (let i = 0; i < OUT_SNOW_COUNT; i++) {
+          let y = posAttr.getY(i) - outSnowSpeeds[i] * dt;
+          if (y < 0) y = 20;
+          posAttr.setY(i, y);
+        }
+        posAttr.needsUpdate = true;
       }
       for (const fl of animatedFlames) {
         const flicker = Math.sin(elapsed * 8.5 + fl.phase) * 0.14 + Math.cos(elapsed * 13.0 + fl.phase) * 0.08;
