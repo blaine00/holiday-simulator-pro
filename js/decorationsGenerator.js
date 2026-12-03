@@ -406,34 +406,11 @@ export function createTreeTopper(type, position, treeMetadata = null) {
     discoMesh.position.y = 0.27;
     group.add(discoMesh);
 
-    // Subtle rotating colored disco light beams radiating from the ball
-    const beamRig = new THREE.Group();
-    beamRig.position.y = 0.27;
-    const beamColors = ['#38bdf8', '#f472b6', '#facc15', '#a78bfa', '#34d399', '#fb7185'];
-    for (let b = 0; b < 6; b++) {
-      const ang = (b / 6) * Math.PI * 2;
-      const beamGeo = new THREE.ConeGeometry(0.32, 2.2, 8, 1, true);
-      beamGeo.translate(0, -1.1, 0);
-      const beamMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(beamColors[b]).multiplyScalar(1.3),
-        transparent: true,
-        opacity: 0.09,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        toneMapped: false,
-      });
-      const beam = new THREE.Mesh(beamGeo, beamMat);
-      beam.rotation.z = 0.95 + (b % 2) * 0.35;
-      beam.rotation.y = ang;
-      beamRig.add(beam);
-    }
-    group.add(beamRig);
-
     // Sparkling orbiting disco flecks
     const sparkCount = 48;
     const sparkPos = new Float32Array(sparkCount * 3);
     const sparkCols = new Float32Array(sparkCount * 3);
+    const sparkColors = ['#38bdf8', '#f472b6', '#facc15', '#a78bfa', '#34d399', '#fb7185'];
     const cTmp = new THREE.Color();
     for (let s = 0; s < sparkCount; s++) {
       const theta = (s / sparkCount) * Math.PI * 2;
@@ -442,7 +419,7 @@ export function createTreeTopper(type, position, treeMetadata = null) {
       sparkPos[s * 3] = Math.cos(theta) * Math.cos(phi) * r;
       sparkPos[s * 3 + 1] = Math.sin(phi) * r;
       sparkPos[s * 3 + 2] = Math.sin(theta) * Math.cos(phi) * r;
-      cTmp.set(beamColors[s % beamColors.length]).multiplyScalar(1.6);
+      cTmp.set(sparkColors[s % sparkColors.length]).multiplyScalar(1.6);
       sparkCols[s * 3] = cTmp.r;
       sparkCols[s * 3 + 1] = cTmp.g;
       sparkCols[s * 3 + 2] = cTmp.b;
@@ -467,7 +444,6 @@ export function createTreeTopper(type, position, treeMetadata = null) {
 
     group.userData.update = (elapsed, dt) => {
       discoMesh.rotation.y += dt * 1.15;
-      beamRig.rotation.y -= dt * 0.85;
       sparkPoints.rotation.y += dt * 0.65;
       sparkPoints.rotation.x = Math.sin(elapsed * 0.9) * 0.12;
     };
