@@ -2404,9 +2404,10 @@ export function generateWaffleDomicile({
   const group = new THREE.Group();
   group.name = 'WaffleDomicileBackground';
 
-  // Larger spacious diner lobby (halfW 13.5m..22m)
-  const halfW = THREE.MathUtils.clamp(distance * 0.92, 13.5, 22.0);
-  const roomH = 5.4;
+  // Map entire Room Size slider range (8..36) smoothly to diner half-width (10.5m..24.5m) with no dead zones
+  const sizeT = THREE.MathUtils.clamp((distance - 8) / (36 - 8), 0, 1);
+  const halfW = 10.5 + sizeT * 14.0;
+  const roomH = 8.4;
 
   // =========================================================================
   // 0. 3D OUTDOOR WORLD VISIBLE THROUGH THE DINER WINDOWS
@@ -2644,10 +2645,10 @@ export function generateWaffleDomicile({
   // Hanging White Globe Pendant Lights
   const globeMat = new THREE.MeshBasicMaterial({ color: '#fff7e6', toneMapped: false });
   const addGlobeLight = (gx, gz) => {
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.35, 6), chromeMat);
-    rod.position.set(gx, roomH - 0.68, gz);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 2.45, 6), chromeMat);
+    rod.position.set(gx, roomH - 1.22, gz);
     const globe = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), globeMat);
-    globe.position.set(gx, roomH - 1.42, gz);
+    globe.position.set(gx, roomH - 2.52, gz);
     group.add(rod, globe);
   };
   for (let i = -3; i <= 3; i++) {
@@ -2837,7 +2838,21 @@ export function generateWaffleDomicile({
     geo.rotateX(-Math.PI / 2);
     return geo;
   };
-  const boothTableGeo = createRoundedTableGeo(2.25, 1.18, 0.16, 0.06);
+  const boothTableGeo = createRoundedTableGeo(2.75, 1.45, 0.2, 0.075);
+
+  const placedWindowBoxes = [];
+  const canPlaceWindowProp = (cx, cz, hx, hz, pad = 0.35) => {
+    if (cx - hx < -halfW + 0.05 || cx + hx > halfW - 0.05) return false;
+    // Keep clear of the cooking bar counter (-Z) and front entrance wall (+Z)
+    if (cz - hz < -halfW + 4.6 || cz + hz > halfW - 0.6) return false;
+    for (const b of placedWindowBoxes) {
+      if (Math.abs(cx - b.cx) < hx + b.hx + pad && Math.abs(cz - b.cz) < hz + b.hz + pad) {
+        return false;
+      }
+    }
+    placedWindowBoxes.push({ cx, cz, hx, hz });
+    return true;
+  };
 
   const buildBooth = (bx, bz, rotY) => {
     const bg = new THREE.Group();
@@ -2845,84 +2860,94 @@ export function generateWaffleDomicile({
     bg.rotation.y = rotY;
 
     for (const side of [-1, 1]) {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.23, 0.64), blackTrimMat);
-      base.position.set(0, 0.115, side * 0.96);
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.22, 0.74), redVinylMat);
-      seat.position.set(0, 0.345, side * 0.96);
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.22, 0.22), redVinylMat);
-      trim.position.set(0, 0.57, side * 1.22);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.48, 0.20), creamVinylMat);
-      back.position.set(0, 0.93, side * 1.24);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.68, 0.26, 0.78), blackTrimMat);
+      base.position.set(0, 0.13, side * 1.15);
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.76, 0.25, 0.88), redVinylMat);
+      seat.position.set(0, 0.39, side * 1.15);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(2.76, 0.26, 0.25), redVinylMat);
+      trim.position.set(0, 0.65, side * 1.48);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.54, 0.22), creamVinylMat);
+      back.position.set(0, 1.06, side * 1.50);
       bg.add(base, seat, trim, back);
     }
 
     // Larger Rounded Formica Table + Chrome Pedestal + 4-Spoke Base + Tableware
     const tTop = new THREE.Mesh(boothTableGeo, formicaMat);
-    tTop.position.y = 0.76;
-    const tCol = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.72, 10), chromeMat);
-    tCol.position.y = 0.38;
-    const tFoot1 = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.12), blackTrimMat);
-    tFoot1.position.y = 0.025;
-    const tFoot2 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.044, 0.75), blackTrimMat);
-    tFoot2.position.y = 0.022;
+    tTop.position.y = 0.84;
+    const tCol = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.8, 10), chromeMat);
+    tCol.position.y = 0.42;
+    const tFoot1 = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.055, 0.14), blackTrimMat);
+    tFoot1.position.y = 0.0275;
+    const tFoot2 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.048, 0.9), blackTrimMat);
+    tFoot2.position.y = 0.024;
     bg.add(tTop, tCol, tFoot1, tFoot2);
 
     // Ketchup, Mustard & Coffee Mugs on table
     const kBottle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.038, 0.042, 0.19, 6),
+      new THREE.CylinderGeometry(0.042, 0.048, 0.22, 6),
       new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.4 })
     );
-    kBottle.position.set(-0.75, 0.93, -0.1);
+    kBottle.position.set(-0.92, 1.02, -0.12);
     const mBottle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.038, 0.042, 0.19, 6),
+      new THREE.CylinderGeometry(0.042, 0.048, 0.22, 6),
       new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.4 })
     );
-    mBottle.position.set(-0.62, 0.93, 0.05);
+    mBottle.position.set(-0.76, 1.02, 0.06);
     const mug = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.055, 0.045, 0.11, 8),
+      new THREE.CylinderGeometry(0.065, 0.055, 0.13, 8),
       new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 })
     );
-    mug.position.set(0.5, 0.89, 0.22);
+    mug.position.set(0.62, 0.98, 0.26);
     bg.add(kBottle, mBottle, mug);
 
     group.add(bg);
   };
 
+  // Place booths along the Window Side, skipping any that would collide
+  const boothX = -halfW + 1.75;
   for (let b = 0; b < 4; b++) {
-    const bz = -halfW * 0.58 + b * 3.8;
-    buildBooth(-halfW + 1.55, bz, 0);
+    const bz = -halfW + 6.5 + b * 4.2;
+    if (canPlaceWindowProp(boothX, bz, 1.45, 1.65)) {
+      buildBooth(boothX, bz, 0);
+    }
   }
 
-  // Retro Glowing Jukebox + Arcade Cabinets on the Window Side
-  const jukebox = new THREE.Group();
-  jukebox.position.set(-halfW + 1.1, 0, halfW * 0.42);
-  jukebox.rotation.y = Math.PI / 2;
-  const jbBody = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.65, 0.75), blackTrimMat);
-  jbBody.position.y = 0.825;
-  const jbArch = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.55, 0.55, 0.74, 12, 1, false, 0, Math.PI),
-    new THREE.MeshStandardMaterial({
-      color: '#f59e0b',
-      emissive: '#f97316',
-      emissiveIntensity: 1.25,
-      toneMapped: false,
-    })
-  );
-  jbArch.rotation.x = Math.PI / 2;
-  jbArch.rotation.z = Math.PI / 2;
-  jbArch.position.y = 1.65;
-  jukebox.add(jbBody, jbArch);
-  group.add(jukebox);
+  // Retro Glowing Jukebox + Arcade Cabinets on the Window Side (collision-checked)
+  const jukeX = -halfW + 0.95;
+  const jukeZ = halfW - 5.2;
+  if (canPlaceWindowProp(jukeX, jukeZ, 0.55, 0.65)) {
+    const jukebox = new THREE.Group();
+    jukebox.position.set(jukeX, 0, jukeZ);
+    jukebox.rotation.y = Math.PI / 2;
+    const jbBody = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.65, 0.75), blackTrimMat);
+    jbBody.position.y = 0.825;
+    const jbArch = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 0.55, 0.74, 12, 1, false, 0, Math.PI),
+      new THREE.MeshStandardMaterial({
+        color: '#f59e0b',
+        emissive: '#f97316',
+        emissiveIntensity: 1.25,
+        toneMapped: false,
+      })
+    );
+    jbArch.rotation.x = Math.PI / 2;
+    jbArch.rotation.z = Math.PI / 2;
+    jbArch.position.y = 1.65;
+    jukebox.add(jbBody, jbArch);
+    group.add(jukebox);
+  }
 
-  // 3 Retro Arcade Cabinets lined up beside the Jukebox
+  // 3 Retro Arcade Cabinets lined up near the front-left window (removed if overlapping)
   const arcadeConfigs = [
-    { z: halfW * 0.56, body: '#1e3a8a', accent: '#38bdf8', screen: '#22d3ee' },
-    { z: halfW * 0.68, body: '#7f1d1d', accent: '#facc15', screen: '#fb923c' },
-    { z: halfW * 0.80, body: '#3b0764', accent: '#f472b6', screen: '#a855f7' },
+    { z: halfW - 3.6, body: '#1e3a8a', accent: '#38bdf8', screen: '#22d3ee' },
+    { z: halfW - 2.45, body: '#7f1d1d', accent: '#facc15', screen: '#fb923c' },
+    { z: halfW - 1.3, body: '#3b0764', accent: '#f472b6', screen: '#a855f7' },
   ];
   for (const arc of arcadeConfigs) {
+    const arcX = -halfW + 0.9;
+    if (!canPlaceWindowProp(arcX, arc.z, 0.55, 0.45, 0.2)) continue;
     const ag = new THREE.Group();
-    ag.position.set(-halfW + 0.95, 0, arc.z);
+    ag.position.set(arcX, 0, arc.z);
     ag.rotation.y = Math.PI / 2;
 
     const cabMat = new THREE.MeshStandardMaterial({ color: arc.body, roughness: 0.6, flatShading: true });

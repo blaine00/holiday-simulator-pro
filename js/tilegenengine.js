@@ -451,6 +451,7 @@ const RetroTileEngine = {
         else if (preset === 'azulejo') this.generateAzulejoTile(data, size, currentMode, pal, config, applyBright);
         else if (preset === 'bathTile') this.generateBathTile(data, size, currentMode, pal, config, applyBright);
         else if (preset === 'portrait') this.generatePortrait(data, size, currentMode, pal, config, applyBright);
+        else if (preset === 'painting') this.generatePainting(data, size, currentMode, pal, config, applyBright);
 
         if (currentMode === 'bit9') {
             quantizeTo9Bit(data);
@@ -4348,6 +4349,347 @@ generatePictureArtwork: function(width, height, type, pal) {
                 }
             }
         }
+    },
+
+    generatePainting: function(data, size, currentMode, pal, cfg, applyBright) {
+        const rawScene = cfg.paintingScene || 'mountain';
+        const sceneChoices = ['mountain', 'pines', 'dock', 'desert'];
+        const scene = (rawScene === 'random') ? sceneChoices[Math.floor(Math.random() * sceneChoices.length)] : rawScene;
+        const rawTime = cfg.paintingTime || 'random';
+        const timeChoices = ['morning', 'daylight', 'night'];
+        const timeOfDay = (rawTime === 'random') ? timeChoices[Math.floor(Math.random() * timeChoices.length)] : rawTime;
+        const hasFrame = cfg.paintingHasFrame !== false;
+
+        const rBlue = pal.ramps.blue || pal.ramps.gray;
+        const rPurple = pal.ramps.purple || rBlue;
+        const rPink = pal.ramps.pink || pal.ramps.red;
+        const rOrange = pal.ramps.orange || pal.ramps.yellow;
+        const rYellow = pal.ramps.yellow || pal.ramps.gray;
+        const rGreen = pal.ramps.green || pal.ramps.teal;
+        const rTeal = pal.ramps.teal || rBlue;
+        const rBrown = pal.ramps.brown || pal.ramps.rustBrown;
+        const rRust = pal.ramps.rustBrown || rBrown;
+        const rDark = pal.ramps.darkGray || pal.ramps.gray;
+        const rGray = pal.ramps.gray;
+        const whiteCol = rGray[rGray.length - 1];
+
+        const blendColor = (c1, c2, t) => [
+            c1[0] + (c2[0] - c1[0]) * t,
+            c1[1] + (c2[1] - c1[1]) * t,
+            c1[2] + (c2[2] - c1[2]) * t
+        ];
+
+        const plot = (px, py, rgb) => {
+            const ix = Math.floor(px);
+            const iy = Math.floor(py);
+            if (ix < 0 || ix >= size || iy < 0 || iy >= size) return;
+            setPixel(data, (iy * size + ix) * 4, applyBright(rgb));
+        };
+
+        // 1. Sky Gradient Ramp by Time of Day (respecting active palette)
+        let skyRamp, orbColor, orbGlowColor;
+        if (timeOfDay === 'morning') {
+            skyRamp = [rPurple[0], rPink[1], rOrange[2], rYellow[rYellow.length - 1]];
+            orbColor = rYellow[rYellow.length - 1];
+            orbGlowColor = rOrange[2];
+        } else if (timeOfDay === 'night') {
+            skyRamp = [pal.black, rDark[0], rBlue[0], rPurple[1]];
+            orbColor = whiteCol;
+            orbGlowColor = rBlue[2];
+        } else {
+            skyRamp = [rBlue[0], rBlue[1], rBlue[2], rTeal[rTeal.length - 1]];
+            orbColor = rYellow[rYellow.length - 1];
+            orbGlowColor = whiteCol;
+        }
+
+        const horizonY = (scene === 'dock') ? size * 0.56 : size * 0.72;
+        const orbX = size * (0.22 + Math.random() * 0.56);
+        const orbY = (timeOfDay === 'morning') ? horizonY - size * (0.08 + Math.random() * 0.1) : size * (0.16 + Math.random() * 0.18);
+        const orbR = Math.max(2.5, size * (scene === 'desert' ? 0.11 : 0.08));
+
+        // Draw Sky
+        for (let y = 0; y < size; y++) {
+            const skyT = Math.max(0, Math.min(1, y / Math.max(1, horizonY)));
+            for (let x = 0; x < size; x++) {
+                let col = sampleRamp(skyRamp, skyT, currentMode);
+                // Sun / Moon + soft radial halo
+                const dist = Math.hypot(x - orbX, y - orbY);
+                if (dist <= orbR) {
+                    col = orbColor;
+                } else if (dist <= orbR * 2.6 && y <= horizonY + 2) {
+                    const glowT = 1.0 - (dist - orbR) / (orbR * 1.6);
+                    if (currentMode === 'highcolor') {
+                        col = blendColor(col, orbGlowColor, glowT * 0.45);
+                    } else if (glowT > 0.55) {
+                        col = sampleRamp([col, orbGlowColor], 0.5, currentMode);
+                    }
+                }
+                setPixel(data, (y * size + x) * 4, applyBright(col));
+            }
+        }
+
+        // Stars for Starry Night
+        if (timeOfDay === 'night') {
+            const numStars = Math.max(10, Math.floor(size * 0.45));
+            for (let s = 0; s < numStars; s++) {
+                const sx = Math.floor(Math.random() * size);
+                const sy = Math.floor(Math.random() * (horizonY * 0.85));
+                if (Math.hypot(sx - orbX, sy - orbY) > orbR * 1.4) {
+                    const starCol = (s % 4 === 0) ? orbGlowColor : whiteCol;
+                    plot(sx, sy, starCol);
+                    if (s % 7 === 0 && size >= 64) {
+                        plot(sx - 1, sy, orbGlowColor);
+                        plot(sx + 1, sy, orbGlowColor);
+                        plot(sx, sy - 1, orbGlowColor);
+                        plot(sx, sy + 1, orbGlowColor);
+                    }
+                }
+            }
+        }
+
+        // Helper for geometric ridge heightmap
+        const makeRidge = (numPeaks, baseH, amp) => {
+            const pts = [];
+            for (let i = 0; i <= numPeaks; i++) {
+                pts.push({
+                    x: (i / numPeaks) * size,
+                    y: baseH - (i % 2 === 0 ? 0.2 : 0.8) * amp - Math.random() * amp * 0.45
+                });
+            }
+            return pts;
+        };
+
+        const sampleRidge = (pts, x) => {
+            for (let i = 0; i < pts.length - 1; i++) {
+                if (x >= pts[i].x && x <= pts[i + 1].x) {
+                    const t = (x - pts[i].x) / Math.max(0.001, pts[i + 1].x - pts[i].x);
+                    return {
+                        y: pts[i].y + (pts[i + 1].y - pts[i].y) * t,
+                        slope: (pts[i + 1].y - pts[i].y) / Math.max(1, pts[i + 1].x - pts[i].x)
+                    };
+                }
+            }
+            return { y: pts[pts.length - 1].y, slope: 0 };
+        };
+
+        // 2. Scene Rendering
+        if (scene === 'mountain') {
+            const layers = 4;
+            const mtnRamp = (timeOfDay === 'night')
+                ? [pal.black, rDark[0], rBlue[0], rPurple[1]]
+                : (timeOfDay === 'morning' ? [rDark[0], rPurple[1], rPink[2], rOrange[2]] : [rDark[0], rBlue[0], rTeal[1], rGray[2]]);
+
+            for (let l = 0; l < layers; l++) {
+                const depthT = l / (layers - 1); // 0 = far, 1 = near
+                const baseH = size * (0.48 + depthT * 0.28);
+                const amp = size * (0.24 - depthT * 0.06);
+                const pts = makeRidge(3 + l, baseH, amp);
+                const snowLine = baseH - amp * 0.68;
+
+                for (let x = 0; x < size; x++) {
+                    const hit = sampleRidge(pts, x);
+                    const startY = Math.max(0, Math.floor(hit.y));
+                    const isLitFacet = hit.slope > 0 ? (orbX > size * 0.5) : (orbX <= size * 0.5);
+                    for (let y = startY; y < size; y++) {
+                        const vertT = (y - startY) / Math.max(1, size - startY);
+                        let shadeT = (1.0 - depthT * 0.72) * 0.85 - vertT * 0.35 + (isLitFacet ? 0.12 : -0.1);
+                        let col = sampleRamp(mtnRamp, Math.max(0, Math.min(1, shadeT)), currentMode);
+                        // Geometric snow cap on far/tall peaks
+                        if (l <= 1 && y < snowLine && timeOfDay !== 'night') {
+                            const capT = Math.max(0, 1.0 - (y - startY) / Math.max(1, snowLine - startY));
+                            const snowTarget = timeOfDay === 'morning' ? rYellow[rYellow.length - 1] : whiteCol;
+                            col = (currentMode === 'highcolor') ? blendColor(col, snowTarget, 0.55 + capT * 0.35) : snowTarget;
+                        }
+                        plot(x, y, col);
+                    }
+                }
+            }
+        }
+        else if (scene === 'pines') {
+            // Soft distant hills first
+            const hillYBase = size * 0.62;
+            const hillRamp = (timeOfDay === 'night') ? [pal.black, rDark[0], rTeal[0]] : [rGreen[0], rTeal[1], rGreen[2]];
+            for (let x = 0; x < size; x++) {
+                const hy = Math.floor(hillYBase + Math.sin(x * 0.06) * size * 0.05);
+                for (let y = hy; y < size; y++) {
+                    const t = Math.max(0.1, 0.8 - ((y - hy) / Math.max(1, size - hy)) * 0.5);
+                    plot(x, y, sampleRamp(hillRamp, t, currentMode));
+                }
+            }
+
+            // 3 depth layers of geometric pine trees
+            const pineRamp = (timeOfDay === 'night')
+                ? [pal.black, rDark[0], rTeal[0], rGreen[0]]
+                : [rDark[0], rGreen[0], rGreen[1], rGreen[2]];
+
+            for (let l = 0; l < 3; l++) {
+                const depthT = l / 2;
+                const treeCount = 4 + l * 2;
+                const treeH = size * (0.24 + depthT * 0.14);
+                const treeW = size * (0.14 + depthT * 0.08);
+                const baseY = size * (0.72 + depthT * 0.24);
+
+                for (let t = 0; t < treeCount; t++) {
+                    const tx = ((t + 0.5 + (Math.random() - 0.5) * 0.45) / treeCount) * size;
+                    const th = treeH * (0.85 + Math.random() * 0.3);
+                    const tw = treeW * (0.85 + Math.random() * 0.25);
+                    const topY = baseY - th;
+
+                    // Trunk
+                    const trunkW = Math.max(1, tw * 0.14);
+                    for (let py = Math.floor(baseY - th * 0.2); py < size; py++) {
+                        for (let px = Math.floor(tx - trunkW); px <= Math.ceil(tx + trunkW); px++) {
+                            plot(px, py, sampleRamp(rBrown, 0.25 + depthT * 0.15, currentMode));
+                        }
+                    }
+
+                    // 3 stacked geometric triangles per pine tree
+                    for (let tier = 0; tier < 3; tier++) {
+                        const tierTop = topY + tier * (th * 0.22);
+                        const tierBot = tierTop + th * (0.36 + tier * 0.06);
+                        const tierHalfW = tw * (0.35 + tier * 0.22);
+
+                        for (let py = Math.floor(tierTop); py <= Math.ceil(tierBot); py++) {
+                            const fracY = (py - tierTop) / Math.max(1, tierBot - tierTop);
+                            const halfSpan = tierHalfW * fracY;
+                            for (let px = Math.floor(tx - halfSpan); px <= Math.ceil(tx + halfSpan); px++) {
+                                const nx = (px - tx) / Math.max(1, halfSpan);
+                                const shade = Math.max(0.05, Math.min(0.95, (1.0 - depthT * 0.35) * 0.75 - nx * 0.22 - fracY * 0.2));
+                                plot(px, py, sampleRamp(pineRamp, shade, currentMode));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else if (scene === 'dock') {
+            // Distant shoreline ridge
+            const shorePts = makeRidge(4, horizonY, size * 0.08);
+            const shoreRamp = (timeOfDay === 'night') ? [pal.black, rDark[0]] : [rDark[0], rGreen[0], rTeal[1]];
+            for (let x = 0; x < size; x++) {
+                const hit = sampleRidge(shorePts, x);
+                for (let y = Math.floor(hit.y); y <= Math.ceil(horizonY); y++) {
+                    plot(x, y, sampleRamp(shoreRamp, 0.45, currentMode));
+                }
+            }
+
+            // Lake Water with sky + sun/moon reflection
+            const waterBase = (timeOfDay === 'night') ? rBlue[0] : (timeOfDay === 'morning' ? rPurple[1] : rBlue[1]);
+            for (let y = Math.floor(horizonY); y < size; y++) {
+                const wy = (y - horizonY) / Math.max(1, size - horizonY);
+                const ripple = Math.sin(y * 0.55) * 2.5 * (0.3 + wy);
+                for (let x = 0; x < size; x++) {
+                    const skySampleY = Math.max(0, horizonY - (y - horizonY) * 1.1);
+                    const skyT = skySampleY / Math.max(1, horizonY);
+                    let refCol = sampleRamp(skyRamp, skyT, currentMode);
+                    let col = (currentMode === 'highcolor')
+                        ? blendColor(refCol, waterBase, 0.38 + wy * 0.32)
+                        : sampleRamp([refCol, waterBase], 0.45 + wy * 0.3, currentMode);
+
+                    // Shimmering orb reflection column
+                    const rxDist = Math.abs((x + ripple) - orbX);
+                    if (rxDist < orbR * (0.7 + wy * 0.5) && Math.sin(y * 0.9 + x * 0.2) > -0.25) {
+                        col = (currentMode === 'highcolor') ? blendColor(col, orbColor, 0.65 - wy * 0.3) : orbColor;
+                    }
+                    plot(x, y, col);
+                }
+            }
+
+            // Perspective Wooden Dock
+            const dockTopY = Math.floor(horizonY + size * 0.06);
+            const dockBotY = size - 1;
+            const dockTopHalfW = size * 0.07;
+            const dockBotHalfW = size * 0.26;
+            const dockCenterX = size * 0.5;
+
+            for (let y = dockTopY; y <= dockBotY; y++) {
+                const t = (y - dockTopY) / Math.max(1, dockBotY - dockTopY);
+                const halfW = dockTopHalfW + (dockBotHalfW - dockTopHalfW) * t;
+                const plankSpacing = Math.max(2, 2 + t * (size * 0.06));
+                const isPlankGap = (Math.floor((y - dockTopY) % plankSpacing) === 0);
+
+                for (let x = Math.floor(dockCenterX - halfW); x <= Math.ceil(dockCenterX + halfW); x++) {
+                    if (isPlankGap || x === Math.floor(dockCenterX - halfW) || x === Math.ceil(dockCenterX + halfW)) {
+                        plot(x, y, pal.black);
+                    } else {
+                        const nx = (x - dockCenterX) / Math.max(1, halfW);
+                        const woodShade = Math.max(0.15, Math.min(0.9, 0.62 - nx * 0.18 + t * 0.15));
+                        plot(x, y, sampleRamp(rBrown, woodShade, currentMode));
+                    }
+                }
+            }
+
+            // Dock pilings (posts)
+            [0.25, 0.72].forEach(pt => {
+                const py = dockTopY + (dockBotY - dockTopY) * pt;
+                const halfW = dockTopHalfW + (dockBotHalfW - dockTopHalfW) * pt;
+                const postH = Math.max(4, size * (0.06 + pt * 0.05));
+                const postW = Math.max(1, Math.floor(size * (0.015 + pt * 0.01)));
+                [-1, 1].forEach(side => {
+                    const pxCenter = dockCenterX + side * (halfW + postW * 0.5);
+                    for (let y = Math.floor(py - postH); y <= Math.ceil(py + 1); y++) {
+                        for (let x = Math.floor(pxCenter - postW); x <= Math.ceil(pxCenter + postW); x++) {
+                            plot(x, y, sampleRamp(rRust, x < pxCenter ? 0.55 : 0.25, currentMode));
+                        }
+                    }
+                });
+            });
+        }
+        else if (scene === 'desert') {
+            const sandRamp = (timeOfDay === 'night')
+                ? [pal.black, rDark[0], rPurple[1], rBlue[1]]
+                : (timeOfDay === 'morning' ? [rRust[0], rOrange[1], rPink[2], rYellow[2]] : [rRust[0], rBrown[1], rOrange[2], rYellow[3]]);
+
+            // Distant flat-topped geometric mesa
+            const mesaY = Math.floor(size * 0.48);
+            const mesaLeft = size * 0.18;
+            const mesaRight = size * 0.52;
+            for (let y = mesaY; y < size * 0.65; y++) {
+                const expand = (y - mesaY) * 0.45;
+                for (let x = Math.floor(mesaLeft - expand); x <= Math.ceil(mesaRight + expand); x++) {
+                    plot(x, y, sampleRamp(sandRamp, 0.25, currentMode));
+                }
+            }
+
+            // 4 sweeping geometric sand dunes
+            for (let d = 0; d < 4; d++) {
+                const depthT = d / 3;
+                const baseDuneY = size * (0.52 + depthT * 0.28);
+                const phase = d * 1.9 + 0.5;
+                const amp = size * (0.07 + depthT * 0.03);
+                for (let x = 0; x < size; x++) {
+                    const waveY = baseDuneY + Math.sin((x / size) * Math.PI * (1.5 + d * 0.3) + phase) * amp;
+                    const slope = Math.cos((x / size) * Math.PI * (1.5 + d * 0.3) + phase);
+                    const startY = Math.floor(waveY);
+                    for (let y = startY; y < size; y++) {
+                        const vertT = (y - startY) / Math.max(1, size - startY);
+                        const lit = slope > 0 ? 0.15 : -0.15;
+                        const shade = Math.max(0.05, Math.min(0.98, 0.72 - depthT * 0.15 + lit - vertT * 0.35));
+                        plot(x, y, sampleRamp(sandRamp, shade, currentMode));
+                    }
+                }
+            }
+        }
+
+        // 3. Optional Picture Frame
+        if (hasFrame) {
+            const fw = Math.max(2, Math.floor(size * 0.065));
+            const frameRamp = pal.ramps.brown || pal.ramps.darkGray;
+            for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                    if (x < fw || x >= size - fw || y < fw || y >= size - fw) {
+                        const isOuter = (x === 0 || x === size - 1 || y === 0 || y === size - 1);
+                        const isInner = (x === fw - 1 || x === size - fw || y === fw - 1 || y === size - fw);
+                        const isHighlight = (x === 1 || y === 1);
+                        let col;
+                        if (isOuter || isInner) col = pal.black;
+                        else if (isHighlight) col = sampleRamp(frameRamp, 0.85, currentMode);
+                        else col = sampleRamp(frameRamp, 0.45, currentMode);
+                        setPixel(data, (y * size + x) * 4, applyBright(col));
+                    }
+                }
+            }
+        }
     }
 
 
@@ -4357,5 +4699,3 @@ generatePictureArtwork: function(width, height, type, pal) {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = RetroTileEngine;
 }
-
-export { RetroTileEngine };
