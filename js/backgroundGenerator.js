@@ -2313,3 +2313,837 @@ export function generateCozyLivingRoom({
     },
   };
 }
+
+
+function createQuarryTileTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#2a1d17';
+  ctx.fillRect(0, 0, 256, 256);
+
+  const rows = 8;
+  const cols = 4;
+  const rh = 256 / rows;
+  const cw = 256 / cols;
+  for (let r = 0; r < rows; r++) {
+    const offset = (r % 2) * (cw * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const v = ((r * 13 + c * 7) % 5) * 6;
+      ctx.fillStyle = `rgb(${128 + v}, ${78 + Math.floor(v * 0.7)}, ${60 + Math.floor(v * 0.5)})`;
+      ctx.fillRect(c * cw + offset + 2, r * rh + 2, cw - 4, rh - 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(12, 12);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createDinerWallTileTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#cfc5b4';
+  ctx.fillRect(0, 0, 256, 256);
+
+  const step = 32;
+  for (let y = 0; y < 256; y += step) {
+    for (let x = 0; x < 256; x += step) {
+      const shade = ((x + y) % 64 === 0) ? 4 : 0;
+      ctx.fillStyle = `rgb(${232 - shade}, ${224 - shade}, ${208 - shade})`;
+      ctx.fillRect(x + 1, y + 1, step - 2, step - 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 3);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createCeilingGridTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#9ca3af';
+  ctx.fillRect(0, 0, 256, 256);
+  const step = 64;
+  for (let y = 0; y < 256; y += step) {
+    for (let x = 0; x < 256; x += step) {
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fillRect(x + 2, y + 2, step - 4, step - 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 10);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function generateWaffleDomicile({
+  seed = 2026,
+  distance = 18,
+  timeOfDay = 'sunset',
+  weather = 'clear',
+  detail = 'high',
+  outsideMountains = true,
+  outsideTrees = true,
+}) {
+  const rng = createRNG(seed + 88421);
+  const ridgedFBM = makeNoise2D(rng);
+  const tod = TIME_OF_DAY_CONFIG[timeOfDay] || TIME_OF_DAY_CONFIG.sunset;
+  const group = new THREE.Group();
+  group.name = 'WaffleDomicileBackground';
+
+  // Larger spacious diner lobby (halfW 13.5m..22m)
+  const halfW = THREE.MathUtils.clamp(distance * 0.92, 13.5, 22.0);
+  const roomH = 5.4;
+
+  // =========================================================================
+  // 0. 3D OUTDOOR WORLD VISIBLE THROUGH THE DINER WINDOWS
+  // =========================================================================
+  const skyTop = weather === 'cloudy' || weather === 'snowy' ? '#334155' : tod.skyTop;
+  const skyMid = weather === 'cloudy' || weather === 'snowy' ? '#64748b' : tod.skyMid;
+  const skyBottom = weather === 'foggy' ? tod.fogColor : tod.skyBottom;
+  group.add(createSkyDome(skyTop, skyMid, skyBottom));
+
+  if (tod.isNight && weather === 'clear') {
+    const starCount = 300;
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const theta = rng() * Math.PI * 2;
+      const phi = Math.acos(0.12 + rng() * 0.88);
+      const r = 86;
+      starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      starPos[i * 3 + 1] = r * Math.cos(phi);
+      starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    group.add(
+      new THREE.Points(
+        starGeo,
+        new THREE.PointsMaterial({ color: '#f8fafc', size: 0.4, transparent: true, opacity: 0.85, depthWrite: false })
+      )
+    );
+  }
+
+  if (weather !== 'snowy') {
+    const sunMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(3.0, 1),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(tod.sunColor).multiplyScalar(tod.isNight ? 1.3 : 1.7),
+        toneMapped: false,
+      })
+    );
+    sunMesh.position.copy(tod.sunPos).multiplyScalar(1.25);
+    group.add(sunMesh);
+  }
+
+  // Outdoor terrain & 3D mountains
+  const outSize = 160;
+  const outSegs = detail === 'low' ? 40 : detail === 'medium' ? 56 : 72;
+  const outGeo = new THREE.PlaneGeometry(outSize, outSize, outSegs, outSegs);
+  outGeo.rotateX(-Math.PI / 2);
+  const outPos = outGeo.attributes.position;
+  for (let i = 0; i < outPos.count; i++) {
+    const x = outPos.getX(i);
+    const z = outPos.getZ(i);
+    if (Math.abs(x) < halfW + 1.4 && Math.abs(z) < halfW + 1.4) {
+      outPos.setY(i, -0.5);
+      continue;
+    }
+    const edgeDist = Math.max(Math.abs(x) - halfW, Math.abs(z) - halfW);
+    if (!outsideMountains || edgeDist < 12.0) {
+      outPos.setY(i, -0.06);
+    } else {
+      const mMask = THREE.MathUtils.smoothstep(edgeDist, 12.0, 26.0);
+      const n = ridgedFBM(x * 0.055 + 5.2, z * 0.055 + 9.4, 4);
+      outPos.setY(i, -0.06 + mMask * (n * 21.0 + (edgeDist - 12.0) * 0.2));
+    }
+  }
+  const flatOutGeo = outGeo.toNonIndexed();
+  outGeo.dispose();
+  flatOutGeo.computeVertexNormals();
+  const oPos = flatOutGeo.attributes.position;
+  const oNorm = flatOutGeo.attributes.normal;
+  const oColors = new Float32Array(oPos.count * 3);
+  const cOutGrass = new THREE.Color(weather === 'snowy' ? '#9bb0a5' : '#3d5c33');
+  const cOutRock = new THREE.Color('#66584b');
+  const cOutSnow = new THREE.Color('#e8f1f8');
+  const oTmp = new THREE.Color();
+  for (let i = 0; i < oPos.count; i += 3) {
+    const avgY = (oPos.getY(i) + oPos.getY(i + 1) + oPos.getY(i + 2)) / 3;
+    const ny = oNorm.getY(i);
+    if (avgY > 7.8 || (weather === 'snowy' && avgY > 2.0)) oTmp.copy(cOutSnow);
+    else if (avgY > 3.2 || ny < 0.65) oTmp.lerpColors(cOutRock, cOutGrass, 0.35);
+    else oTmp.copy(cOutGrass);
+    oTmp.multiplyScalar(0.92 + ((i * 13) % 11) * 0.014);
+    for (let k = 0; k < 3; k++) {
+      oColors[(i + k) * 3] = oTmp.r;
+      oColors[(i + k) * 3 + 1] = oTmp.g;
+      oColors[(i + k) * 3 + 2] = oTmp.b;
+    }
+  }
+  flatOutGeo.setAttribute('color', new THREE.BufferAttribute(oColors, 3));
+  group.add(
+    new THREE.Mesh(
+      flatOutGeo,
+      new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 })
+    )
+  );
+
+  if (outsideTrees) {
+    const pCount = detail === 'low' ? 90 : detail === 'medium' ? 150 : 210;
+    const outTrees = [];
+    for (let a = 0; a < pCount * 5 && outTrees.length < pCount; a++) {
+      const x = (rng() - 0.5) * 100;
+      const z = (rng() - 0.5) * 100;
+      if (Math.abs(x) < halfW + 3.4 && Math.abs(z) < halfW + 3.4) continue;
+      const edgeDist = Math.max(Math.abs(x) - halfW, Math.abs(z) - halfW);
+      if (edgeDist > 26) continue;
+      let y = -0.06;
+      if (outsideMountains && edgeDist >= 12.0) {
+        const mMask = THREE.MathUtils.smoothstep(edgeDist, 12.0, 26.0);
+        const n = ridgedFBM(x * 0.055 + 5.2, z * 0.055 + 9.4, 4);
+        y += mMask * (n * 21.0 + (edgeDist - 12.0) * 0.2);
+      }
+      if (y > 4.5) continue;
+      outTrees.push({ x, y, z, scale: 1.0 + rng() * 1.2 });
+    }
+    if (outTrees.length > 0) {
+      const c1 = new THREE.ConeGeometry(0.65, 1.8, 6);
+      c1.translate(0, 1.1, 0);
+      const c2 = new THREE.ConeGeometry(0.45, 1.4, 6);
+      c2.translate(0, 2.0, 0);
+      const pMat = new THREE.MeshStandardMaterial({
+        color: weather === 'snowy' ? '#52796f' : '#254a29',
+        flatShading: true,
+        roughness: 0.88,
+      });
+      const inst1 = new THREE.InstancedMesh(c1, pMat, outTrees.length);
+      const inst2 = new THREE.InstancedMesh(c2, pMat, outTrees.length);
+      const dummy = new THREE.Object3D();
+      outTrees.forEach((tp, idx) => {
+        dummy.position.set(tp.x, tp.y, tp.z);
+        dummy.rotation.y = rng() * Math.PI * 2;
+        dummy.scale.setScalar(tp.scale);
+        dummy.updateMatrix();
+        inst1.setMatrixAt(idx, dummy.matrix);
+        inst2.setMatrixAt(idx, dummy.matrix);
+      });
+      inst1.instanceMatrix.needsUpdate = true;
+      inst2.instanceMatrix.needsUpdate = true;
+      group.add(inst1, inst2);
+    }
+  }
+
+  const clouds = [];
+  const cloudCount = weather === 'cloudy' || weather === 'snowy' ? 12 : 5;
+  const cloudMat = new THREE.MeshStandardMaterial({
+    color: tod.cloudColor,
+    flatShading: true,
+    roughness: 0.92,
+  });
+  for (let c = 0; c < cloudCount; c++) {
+    const cg = new THREE.Group();
+    const puffs = 3 + Math.floor(rng() * 3);
+    for (let p = 0; p < puffs; p++) {
+      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(1.1 + rng() * 0.8, 1), cloudMat);
+      puff.position.set((p - puffs * 0.5) * 1.4, (rng() - 0.5) * 0.45, (rng() - 0.5) * 0.7);
+      puff.scale.set(1.2, 0.7, 0.9);
+      cg.add(puff);
+    }
+    cg.position.set((rng() - 0.5) * 90, 17 + rng() * 10, -34 - rng() * 32);
+    group.add(cg);
+    clouds.push({ mesh: cg, speed: 0.3 + rng() * 0.4 });
+  }
+
+  // =========================================================================
+  // 1. DINER SHELL: QUARRY TILE FLOOR, ACOUSTIC CEILING, GLOBE LIGHTS
+  // =========================================================================
+  const dinerTileWallMat = new THREE.MeshStandardMaterial({
+    map: createDinerWallTileTexture(),
+    roughness: 0.72,
+  });
+  const stainlessMat = new THREE.MeshStandardMaterial({
+    color: '#cbd5e1',
+    metalness: 0.85,
+    roughness: 0.25,
+  });
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: '#e2e8f0',
+    metalness: 0.9,
+    roughness: 0.16,
+  });
+  const blackTrimMat = new THREE.MeshStandardMaterial({
+    color: '#18181b',
+    roughness: 0.5,
+    metalness: 0.2,
+  });
+  const redVinylMat = new THREE.MeshStandardMaterial({
+    color: '#b91c1c',
+    roughness: 0.48,
+    flatShading: true,
+  });
+  const creamVinylMat = new THREE.MeshStandardMaterial({
+    color: '#ede4d3',
+    roughness: 0.55,
+    flatShading: true,
+  });
+  const formicaMat = new THREE.MeshStandardMaterial({
+    color: '#e7dfd0',
+    roughness: 0.32,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: '#d8eeff',
+    transparent: true,
+    opacity: 0.16,
+    roughness: 0.12,
+    depthWrite: false,
+  });
+
+  // Quarry Tile Floor
+  const floorGeo = new THREE.PlaneGeometry(halfW * 2, halfW * 2);
+  floorGeo.rotateX(-Math.PI / 2);
+  const floorMesh = new THREE.Mesh(
+    floorGeo,
+    new THREE.MeshStandardMaterial({ map: createQuarryTileTexture(), roughness: 0.75, metalness: 0.06 })
+  );
+  floorMesh.position.y = -0.02;
+  floorMesh.receiveShadow = true;
+  group.add(floorMesh);
+
+  // Suspended Acoustic Ceiling + Fluorescent Light Panels
+  const ceiling = new THREE.Mesh(
+    new THREE.PlaneGeometry(halfW * 2, halfW * 2),
+    new THREE.MeshStandardMaterial({ map: createCeilingGridTexture(), roughness: 0.9 })
+  );
+  ceiling.rotation.x = Math.PI / 2;
+  ceiling.position.y = roomH;
+  group.add(ceiling);
+
+  const fluorMat = new THREE.MeshBasicMaterial({ color: '#fffbeb', toneMapped: false });
+  for (const fx of [-halfW * 0.45, 0, halfW * 0.45]) {
+    for (const fz of [-halfW * 0.45, halfW * 0.35]) {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.06, 1.1), fluorMat);
+      panel.position.set(fx, roomH - 0.03, fz);
+      group.add(panel);
+    }
+  }
+
+  // Hanging White Globe Pendant Lights
+  const globeMat = new THREE.MeshBasicMaterial({ color: '#fff7e6', toneMapped: false });
+  const addGlobeLight = (gx, gz) => {
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.35, 6), chromeMat);
+    rod.position.set(gx, roomH - 0.68, gz);
+    const globe = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), globeMat);
+    globe.position.set(gx, roomH - 1.42, gz);
+    group.add(rod, globe);
+  };
+  for (let i = -3; i <= 3; i++) {
+    addGlobeLight(i * 2.4, -halfW + 3.4); // Above bar counter
+  }
+  for (let i = -2; i <= 2; i++) {
+    addGlobeLight(-halfW + 1.8, i * 3.8); // Above window booths
+  }
+
+  // Iconic Red/Gold Checkerboard Trim Strip helper
+  const addCheckerTrim = (w, x, y, z, rotY) => {
+    const strip = new THREE.Mesh(
+      new THREE.BoxGeometry(w, 0.24, 0.06),
+      new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.6 })
+    );
+    strip.position.set(x, y, z);
+    strip.rotation.y = rotY;
+    const redBand = new THREE.Mesh(
+      new THREE.BoxGeometry(w, 0.1, 0.07),
+      new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.6 })
+    );
+    redBand.position.set(x, y, z);
+    redBand.rotation.y = rotY;
+    group.add(strip, redBand);
+  };
+
+  // =========================================================================
+  // SIDE 1: COOKING SIDE (-Z, Back Wall) — Grills, Hood, Bar Counter, Stools, Cash Register
+  // =========================================================================
+  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2, roomH), dinerTileWallMat);
+  backWall.position.set(0, roomH / 2, -halfW);
+  backWall.receiveShadow = true;
+  group.add(backWall);
+  addCheckerTrim(halfW * 2, 0, 3.8, -halfW + 0.04, 0);
+
+  // Stainless Kitchen Back-Line (Flat-Top Grill, Exhaust Hood, Plates, Commercial Fridge)
+  const kitchenZ = -halfW + 0.85;
+  const grillCounter = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.96, 1.3), stainlessMat);
+  grillCounter.position.set(0.6, 0.48, kitchenZ);
+  group.add(grillCounter);
+
+  // Glowing Flat-Top Grill Surface
+  const grillTop = new THREE.Mesh(
+    new THREE.BoxGeometry(4.2, 0.08, 0.95),
+    new THREE.MeshStandardMaterial({
+      color: '#475569',
+      emissive: '#f97316',
+      emissiveIntensity: 0.28,
+      metalness: 0.7,
+      roughness: 0.35,
+    })
+  );
+  grillTop.position.set(0.5, 1.0, kitchenZ);
+  group.add(grillTop);
+
+  // Waffle Irons on right side of grill line
+  for (let w = 0; w < 3; w++) {
+    const iron = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.45), chromeMat);
+    iron.position.set(3.3 + w * 0.65, 1.07, kitchenZ);
+    group.add(iron);
+  }
+
+  // Stainless Exhaust Hood + Stacked White Plates on Top
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(9.4, 1.45, 1.55), stainlessMat);
+  hood.position.set(0.6, 3.35, kitchenZ + 0.1);
+  group.add(hood);
+  const plateMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 });
+  for (let p = 0; p < 8; p++) {
+    const stackH = 0.22 + (p % 3) * 0.14;
+    const plates = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.2, stackH, 10), plateMat);
+    plates.position.set(-2.8 + p * 0.85, 2.62 + stackH / 2, kitchenZ + 0.72);
+    group.add(plates);
+  }
+
+  // Commercial Stainless Fridge (left of grill)
+  const fridge = new THREE.Mesh(new THREE.BoxGeometry(2.3, 3.2, 1.25), stainlessMat);
+  fridge.position.set(-5.6, 1.6, kitchenZ);
+  group.add(fridge);
+
+  // Long High-Bar Counter + Cash Register Area
+  const barW = Math.min(halfW * 1.4, 16.5);
+  const barZ = -halfW + 3.4;
+  const barBase = new THREE.Mesh(new THREE.BoxGeometry(barW, 1.02, 0.88), blackTrimMat);
+  barBase.position.set(0, 0.51, barZ);
+  const barTop = new THREE.Mesh(new THREE.BoxGeometry(barW + 0.2, 0.09, 1.15), formicaMat);
+  barTop.position.set(0, 1.065, barZ);
+  const footRail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, barW, 8), chromeMat);
+  footRail.rotation.z = Math.PI / 2;
+  footRail.position.set(0, 0.22, barZ + 0.55);
+  group.add(barBase, barTop, footRail);
+
+  // Cash Register at Left End of Bar
+  const regGroup = new THREE.Group();
+  regGroup.position.set(-barW / 2 + 1.0, 1.11, barZ);
+  const regBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.32, 0.52), blackTrimMat);
+  regBox.position.y = 0.16;
+  const regScreen = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.34, 0.08),
+    new THREE.MeshStandardMaterial({ color: '#1e293b', emissive: '#38bdf8', emissiveIntensity: 0.4 })
+  );
+  regScreen.position.set(0, 0.45, -0.08);
+  regGroup.add(regBox, regScreen);
+  group.add(regGroup);
+
+  // Condiment Caddies along the Bar
+  for (let c = -2; c <= 2; c++) {
+    const cx = c * 2.6 + 0.8;
+    const ketchup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.05, 0.22, 6),
+      new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.4 })
+    );
+    ketchup.position.set(cx, 1.22, barZ - 0.15);
+    const mustard = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.05, 0.22, 6),
+      new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.4 })
+    );
+    mustard.position.set(cx + 0.12, 1.22, barZ - 0.12);
+    group.add(ketchup, mustard);
+  }
+
+  // 7 Iconic Swivel Barstools
+  const stoolCount = 7;
+  for (let s = 0; s < stoolCount; s++) {
+    const sx = -barW * 0.34 + (s / (stoolCount - 1)) * (barW * 0.78);
+    const stool = new THREE.Group();
+    stool.position.set(sx, 0, barZ + 1.05);
+
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.72, 8), chromeMat);
+    ped.position.y = 0.36;
+    const basePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.04, 10), chromeMat);
+    basePlate.position.y = 0.02;
+    const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.12, 12), redVinylMat);
+    seat.position.y = 0.76;
+    // Curved black loop backrest
+    const backLoop = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.025, 6, 12, Math.PI), blackTrimMat);
+    backLoop.position.set(0, 0.96, 0.24);
+    stool.add(ped, basePlate, seat, backLoop);
+    group.add(stool);
+  }
+
+  // =========================================================================
+  // SIDE 2: WINDOW SIDE (-X, Left Wall) — Mostly Windows + Diner Booths + Jukebox
+  // =========================================================================
+  const leftWinHoles = [];
+  const winCount = 3;
+  const winW = (halfW * 1.65) / winCount;
+  for (let w = 0; w < winCount; w++) {
+    const wz = -halfW * 0.6 + w * (halfW * 0.6);
+    leftWinHoles.push({ x: wz, y: 2.75, w: winW - 0.45, h: 3.6 });
+
+    // Aluminum window frame & glass
+    const wg = new THREE.Group();
+    wg.position.set(-halfW + 0.03, 2.75, wz);
+    wg.rotation.y = Math.PI / 2;
+    wg.add(new THREE.Mesh(new THREE.PlaneGeometry(winW - 0.45, 3.6), glassMat));
+    const mullion = new THREE.Mesh(new THREE.BoxGeometry(winW - 0.4, 0.08, 0.1), chromeMat);
+    mullion.position.y = 0.7;
+    wg.add(mullion);
+    group.add(wg);
+  }
+  const leftWall = createCutoutWall(halfW * 2, roomH, leftWinHoles, dinerTileWallMat);
+  leftWall.position.set(-halfW, 0, 0);
+  leftWall.rotation.y = Math.PI / 2;
+  group.add(leftWall);
+
+  // Row of Classic Red-and-Cream Diner Booths in front of the Windows (larger, rounded Formica tables)
+  const createRoundedTableGeo = (w, d, r = 0.16, h = 0.065) => {
+    const hw = w / 2;
+    const hd = d / 2;
+    const s = new THREE.Shape();
+    s.moveTo(-hw + r, -hd);
+    s.lineTo(hw - r, -hd);
+    s.quadraticCurveTo(hw, -hd, hw, -hd + r);
+    s.lineTo(hw, hd - r);
+    s.quadraticCurveTo(hw, hd, hw - r, hd);
+    s.lineTo(-hw + r, hd);
+    s.quadraticCurveTo(-hw, hd, -hw, hd - r);
+    s.lineTo(-hw, -hd + r);
+    s.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
+    const geo = new THREE.ExtrudeGeometry(s, {
+      depth: h,
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.015,
+      bevelSegments: 2,
+    });
+    geo.rotateX(-Math.PI / 2);
+    return geo;
+  };
+  const boothTableGeo = createRoundedTableGeo(2.25, 1.18, 0.16, 0.06);
+
+  const buildBooth = (bx, bz, rotY) => {
+    const bg = new THREE.Group();
+    bg.position.set(bx, 0, bz);
+    bg.rotation.y = rotY;
+
+    for (const side of [-1, 1]) {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.23, 0.64), blackTrimMat);
+      base.position.set(0, 0.115, side * 0.96);
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.22, 0.74), redVinylMat);
+      seat.position.set(0, 0.345, side * 0.96);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.22, 0.22), redVinylMat);
+      trim.position.set(0, 0.57, side * 1.22);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.48, 0.20), creamVinylMat);
+      back.position.set(0, 0.93, side * 1.24);
+      bg.add(base, seat, trim, back);
+    }
+
+    // Larger Rounded Formica Table + Chrome Pedestal + 4-Spoke Base + Tableware
+    const tTop = new THREE.Mesh(boothTableGeo, formicaMat);
+    tTop.position.y = 0.76;
+    const tCol = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.72, 10), chromeMat);
+    tCol.position.y = 0.38;
+    const tFoot1 = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.12), blackTrimMat);
+    tFoot1.position.y = 0.025;
+    const tFoot2 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.044, 0.75), blackTrimMat);
+    tFoot2.position.y = 0.022;
+    bg.add(tTop, tCol, tFoot1, tFoot2);
+
+    // Ketchup, Mustard & Coffee Mugs on table
+    const kBottle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.038, 0.042, 0.19, 6),
+      new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.4 })
+    );
+    kBottle.position.set(-0.75, 0.93, -0.1);
+    const mBottle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.038, 0.042, 0.19, 6),
+      new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.4 })
+    );
+    mBottle.position.set(-0.62, 0.93, 0.05);
+    const mug = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.045, 0.11, 8),
+      new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 })
+    );
+    mug.position.set(0.5, 0.89, 0.22);
+    bg.add(kBottle, mBottle, mug);
+
+    group.add(bg);
+  };
+
+  for (let b = 0; b < 4; b++) {
+    const bz = -halfW * 0.58 + b * 3.8;
+    buildBooth(-halfW + 1.55, bz, 0);
+  }
+
+  // Retro Glowing Jukebox + Arcade Cabinets on the Window Side
+  const jukebox = new THREE.Group();
+  jukebox.position.set(-halfW + 1.1, 0, halfW * 0.42);
+  jukebox.rotation.y = Math.PI / 2;
+  const jbBody = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.65, 0.75), blackTrimMat);
+  jbBody.position.y = 0.825;
+  const jbArch = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.55, 0.55, 0.74, 12, 1, false, 0, Math.PI),
+    new THREE.MeshStandardMaterial({
+      color: '#f59e0b',
+      emissive: '#f97316',
+      emissiveIntensity: 1.25,
+      toneMapped: false,
+    })
+  );
+  jbArch.rotation.x = Math.PI / 2;
+  jbArch.rotation.z = Math.PI / 2;
+  jbArch.position.y = 1.65;
+  jukebox.add(jbBody, jbArch);
+  group.add(jukebox);
+
+  // 3 Retro Arcade Cabinets lined up beside the Jukebox
+  const arcadeConfigs = [
+    { z: halfW * 0.56, body: '#1e3a8a', accent: '#38bdf8', screen: '#22d3ee' },
+    { z: halfW * 0.68, body: '#7f1d1d', accent: '#facc15', screen: '#fb923c' },
+    { z: halfW * 0.80, body: '#3b0764', accent: '#f472b6', screen: '#a855f7' },
+  ];
+  for (const arc of arcadeConfigs) {
+    const ag = new THREE.Group();
+    ag.position.set(-halfW + 0.95, 0, arc.z);
+    ag.rotation.y = Math.PI / 2;
+
+    const cabMat = new THREE.MeshStandardMaterial({ color: arc.body, roughness: 0.6, flatShading: true });
+    const lowerCab = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.0, 0.78), cabMat);
+    lowerCab.position.y = 0.5;
+    const upperCab = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.86, 0.58), cabMat);
+    upperCab.position.set(0, 1.43, -0.1);
+    const controlDeck = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.12, 0.34), blackTrimMat);
+    controlDeck.position.set(0, 1.0, 0.28);
+
+    // Joystick & colorful arcade buttons
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.1, 6), chromeMat);
+    stick.position.set(-0.18, 1.1, 0.32);
+    const stickBall = new THREE.Mesh(
+      new THREE.SphereGeometry(0.03, 8, 6),
+      new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.3 })
+    );
+    stickBall.position.set(-0.18, 1.15, 0.32);
+    const btn1 = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 0.02, 8),
+      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.3 })
+    );
+    btn1.position.set(0.1, 1.07, 0.32);
+    const btn2 = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 0.02, 8),
+      new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.3 })
+    );
+    btn2.position.set(0.2, 1.07, 0.3);
+
+    // Glowing CRT Screen & Marquee Header
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.58, 0.46),
+      new THREE.MeshBasicMaterial({ color: arc.screen, toneMapped: false })
+    );
+    screen.position.set(0, 1.32, 0.205);
+    screen.rotation.x = -0.22;
+
+    const marquee = new THREE.Mesh(
+      new THREE.BoxGeometry(0.72, 0.2, 0.06),
+      new THREE.MeshStandardMaterial({
+        color: arc.accent,
+        emissive: arc.accent,
+        emissiveIntensity: 1.2,
+        toneMapped: false,
+      })
+    );
+    marquee.position.set(0, 1.78, 0.21);
+    marquee.rotation.x = 0.25;
+
+    ag.add(lowerCab, upperCab, controlDeck, stick, stickBall, btn1, btn2, screen, marquee);
+    group.add(ag);
+  }
+
+  // =========================================================================
+  // SIDE 3: BATHROOM AREA / BACK ROOMS SIDE (+X, Right Wall)
+  // =========================================================================
+  const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2, roomH), dinerTileWallMat);
+  rightWall.position.set(halfW, roomH / 2, 0);
+  rightWall.rotation.y = -Math.PI / 2;
+  rightWall.receiveShadow = true;
+  group.add(rightWall);
+  addCheckerTrim(halfW * 2, halfW - 0.04, 3.8, 0, -Math.PI / 2);
+
+  // Restroom Doors (Men & Women) + Back Room / Employees Only Door
+  const addDinerDoor = (dz, doorColor, signColor) => {
+    const dg = new THREE.Group();
+    dg.position.set(halfW - 0.06, 0, dz);
+    dg.rotation.y = -Math.PI / 2;
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.55, 2.85, 0.12), blackTrimMat);
+    frame.position.y = 1.425;
+    const leaf = new THREE.Mesh(
+      new THREE.BoxGeometry(1.35, 2.72, 0.14),
+      new THREE.MeshStandardMaterial({ color: doorColor, roughness: 0.65 })
+    );
+    leaf.position.y = 1.36;
+    const plaque = new THREE.Mesh(
+      new THREE.BoxGeometry(0.45, 0.24, 0.04),
+      new THREE.MeshStandardMaterial({ color: signColor, roughness: 0.4 })
+    );
+    plaque.position.set(0, 2.1, 0.09);
+    dg.add(frame, leaf, plaque);
+    group.add(dg);
+  };
+  addDinerDoor(-4.2, '#78350f', '#2563eb'); // Men's Restroom
+  addDinerDoor(-1.6, '#78350f', '#db2777'); // Women's Restroom
+  addDinerDoor(2.6, '#475569', '#dc2626'); // Employees Only / Back Rooms
+
+  // Glowing "RESTROOMS" Overhead Sign
+  const restSign = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.42, 2.6),
+    new THREE.MeshStandardMaterial({
+      color: '#fef08a',
+      emissive: '#facc15',
+      emissiveIntensity: 1.1,
+      toneMapped: false,
+    })
+  );
+  restSign.position.set(halfW - 0.12, 3.35, -2.9);
+  group.add(restSign);
+
+  // Yellow "Wet Floor" A-frame sign near restroom hallway
+  const wetSign = new THREE.Mesh(
+    new THREE.ConeGeometry(0.32, 0.78, 4),
+    new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.5, flatShading: true })
+  );
+  wetSign.position.set(halfW - 2.1, 0.39, -0.4);
+  group.add(wetSign);
+
+  // =========================================================================
+  // SIDE 4: ENTRANCE SIDE (+Z, Front Wall) — Glass Double Doors + Sidelights + Waiting Area
+  // =========================================================================
+  const frontHoles = [
+    { x: -5.2, y: 2.5, w: 4.4, h: 3.4 },
+    { x: 0, y: 1.9, w: 3.2, h: 3.2 },
+    { x: 5.2, y: 2.5, w: 4.4, h: 3.4 },
+  ];
+  const frontWall = createCutoutWall(halfW * 2, roomH, frontHoles, dinerTileWallMat);
+  frontWall.position.set(0, 0, halfW);
+  frontWall.rotation.y = Math.PI;
+  group.add(frontWall);
+
+  for (const h of frontHoles) {
+    const fw = new THREE.Group();
+    fw.position.set(h.x, h.y, halfW - 0.03);
+    fw.rotation.y = Math.PI;
+    fw.add(new THREE.Mesh(new THREE.PlaneGeometry(h.w, h.h), glassMat));
+    // Aluminum frame & push bar for center double doors
+    if (h.x === 0) {
+      const midMullion = new THREE.Mesh(new THREE.BoxGeometry(0.08, h.h, 0.1), chromeMat);
+      const pushBar = new THREE.Mesh(new THREE.BoxGeometry(h.w - 0.3, 0.08, 0.14), chromeMat);
+      pushBar.position.y = -0.35;
+      fw.add(midMullion, pushBar);
+    }
+    group.add(fw);
+  }
+
+  // Glowing Yellow/Red Diner Sign above Entrance
+  const openSign = new THREE.Mesh(
+    new THREE.BoxGeometry(2.6, 0.52, 0.14),
+    new THREE.MeshStandardMaterial({
+      color: '#fde047',
+      emissive: '#f59e0b',
+      emissiveIntensity: 1.35,
+      toneMapped: false,
+    })
+  );
+  openSign.position.set(0, 4.05, halfW - 0.12);
+  group.add(openSign);
+
+  // Outdoor Snowfall (strictly outside the building walls)
+  let outSnowGeo = null;
+  let outSnowSpeeds = null;
+  const OUT_SNOW_COUNT = 1200;
+  if (weather === 'snowy') {
+    outSnowGeo = new THREE.BufferGeometry();
+    const sPos = new Float32Array(OUT_SNOW_COUNT * 3);
+    outSnowSpeeds = new Float32Array(OUT_SNOW_COUNT);
+    for (let i = 0; i < OUT_SNOW_COUNT; i++) {
+      let x = 0;
+      let z = 0;
+      do {
+        x = (rng() - 0.5) * 96;
+        z = (rng() - 0.5) * 96;
+      } while (Math.abs(x) < halfW + 1.5 && Math.abs(z) < halfW + 1.5);
+      sPos[i * 3] = x;
+      sPos[i * 3 + 1] = rng() * 20;
+      sPos[i * 3 + 2] = z;
+      outSnowSpeeds[i] = 1.1 + rng() * 1.3;
+    }
+    outSnowGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+    group.add(
+      new THREE.Points(
+        outSnowGeo,
+        new THREE.PointsMaterial({
+          color: '#e8f4ff',
+          size: 0.14,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        })
+      )
+    );
+  }
+
+  const fogDensity = weather === 'foggy' ? 0.016 : weather === 'snowy' ? 0.011 : 0.005;
+
+  return {
+    group,
+    lighting: {
+      hemiSky: '#fff1d6',
+      hemiGround: '#4a3022',
+      hemiInt: 0.82,
+      keyColor: '#fff4e0',
+      keyInt: 1.15,
+    },
+    fogColor: new THREE.Color(tod.fogColor),
+    fogDensity,
+    extraSnow: false,
+    update(dt) {
+      for (const cl of clouds) {
+        cl.mesh.position.x += cl.speed * dt;
+        if (cl.mesh.position.x > 52) cl.mesh.position.x = -52;
+      }
+      if (outSnowGeo && outSnowSpeeds) {
+        const posAttr = outSnowGeo.attributes.position;
+        for (let i = 0; i < OUT_SNOW_COUNT; i++) {
+          let y = posAttr.getY(i) - outSnowSpeeds[i] * dt;
+          if (y < 0) y = 20;
+          posAttr.setY(i, y);
+        }
+        posAttr.needsUpdate = true;
+      }
+    },
+    dispose() {
+      group.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) {
+          if (o.material.map) o.material.map.dispose();
+          o.material.dispose();
+        }
+      });
+    },
+  };
+}

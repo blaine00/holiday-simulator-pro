@@ -82,7 +82,7 @@ export const DEFAULTS = {
   coasterHelix: false,
 
   // Background
-  backgroundType: 'default', // 'default' | 'mountain-vista' | 'forest-escape' | 'cozy-room' | 'gradient'
+  backgroundType: 'default', // 'default' | 'mountain-vista' | 'forest-escape' | 'cozy-room' | 'waffle-domicile' | 'gradient'
   backgroundSeed: 2026,
   backgroundDistance: 16, // 8..36 (m) flat clearing radius
   backgroundTimeOfDay: 'sunset', // 'dawn' | 'day' | 'sunset' | 'night'

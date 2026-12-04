@@ -519,12 +519,16 @@
       <div id="tab-background" class="tab-content">
         <section class="control-section">
           <h2>Background Style</h2>
-          <div class="segmented" id="bg-type-selector">
-            <button class="seg-btn active" data-bg-type="default">Studio</button>
-            <button class="seg-btn" data-bg-type="mountain-vista">Mountain Vista</button>
-            <button class="seg-btn" data-bg-type="forest-escape">Forest Escape</button>
-            <button class="seg-btn" data-bg-type="cozy-room">Cozy Room</button>
-            <button class="seg-btn" data-bg-type="gradient">Gradient</button>
+          <div class="control-row">
+            <span class="label">Style</span>
+            <select id="bg-type-selector" class="select-input">
+              <option value="default" selected>Studio</option>
+              <option value="mountain-vista">Mountain Vista</option>
+              <option value="forest-escape">Forest Escape</option>
+              <option value="cozy-room">Cozy Room</option>
+              <option value="waffle-domicile">Waffle Domicile</option>
+              <option value="gradient">Gradient</option>
+            </select>
           </div>
         </section>
 
@@ -640,7 +644,10 @@
                   <span>🪴 Potted Plant</span>
                 </label>
               </div>
-              <div style="font-size: 11px; color: var(--text-muted); margin: 8px 0 6px; font-weight: 500;">Outside Windows (3D)</div>
+            </div>
+
+            <div id="bg-outside-options" style="display: none; margin-top: 6px;">
+              <div style="font-size: 11px; color: var(--text-muted); margin: 4px 0 6px; font-weight: 500;">Outside Windows (3D)</div>
               <div class="coaster-toggles">
                 <label class="checkbox-pill">
                   <input type="checkbox" id="bg-room-outside-mountains" checked />
