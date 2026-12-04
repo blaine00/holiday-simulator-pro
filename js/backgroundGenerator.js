@@ -1217,6 +1217,34 @@ function createGeometricRugTexture() {
   return tex;
 }
 
+const SQUARE_PAINTING_CODE =
+  'preset=painting&size=128&currentMode=highcolor&paintingScene=random&paintingHasFrame=0';
+
+function createSquarePainting(px, py, pz, rotY, size = 1.35, frameMat) {
+  const pg = new THREE.Group();
+  pg.position.set(px, py, pz);
+  pg.rotation.y = rotY;
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(size, size, 0.08), frameMat);
+
+  const paintCanvas = document.createElement('canvas');
+  RetroTileEngine.renderTileFromCode(paintCanvas, SQUARE_PAINTING_CODE);
+  const paintTex = new THREE.CanvasTexture(paintCanvas);
+  paintTex.colorSpace = THREE.SRGBColorSpace;
+  paintTex.magFilter = THREE.LinearFilter;
+
+  const artPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(size - 0.18, size - 0.18),
+    new THREE.MeshStandardMaterial({
+      map: paintTex,
+      roughness: 0.55,
+      metalness: 0.04,
+    })
+  );
+  artPlane.position.z = 0.045;
+  pg.add(frame, artPlane);
+  return pg;
+}
+
 function createCutoutWall(width, height, holes, material) {
   const shape = new THREE.Shape();
   shape.moveTo(-width / 2, 0);
@@ -1552,31 +1580,8 @@ export function generateCozyLivingRoom({
   };
 
   // Helper to add a perfect-square framed painting generated uniquely via tilegenengine.js
-  const PAINTING_CODE =
-    'preset=painting&size=128&currentMode=highcolor&paintingScene=random&paintingHasFrame=0';
   const addPainting = (px, py, pz, rotY, size = 1.35) => {
-    const pg = new THREE.Group();
-    pg.position.set(px, py, pz);
-    pg.rotation.y = rotY;
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(size, size, 0.08), trimWoodMat);
-
-    const paintCanvas = document.createElement('canvas');
-    RetroTileEngine.renderTileFromCode(paintCanvas, PAINTING_CODE);
-    const paintTex = new THREE.CanvasTexture(paintCanvas);
-    paintTex.colorSpace = THREE.SRGBColorSpace;
-    paintTex.magFilter = THREE.LinearFilter;
-
-    const artPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(size - 0.18, size - 0.18),
-      new THREE.MeshStandardMaterial({
-        map: paintTex,
-        roughness: 0.55,
-        metalness: 0.04,
-      })
-    );
-    artPlane.position.z = 0.045;
-    pg.add(frame, artPlane);
-    group.add(pg);
+    group.add(createSquarePainting(px, py, pz, rotY, size, trimWoodMat));
   };
 
   // =========================================================================
@@ -3055,6 +3060,57 @@ export function generateWaffleDomicile({
   );
   wetSign.position.set(halfW - 2.1, 0.39, -0.4);
   group.add(wetSign);
+
+  // Square Paintings along the Bathroom / Back Rooms wall (generated via tilegenengine.js)
+  const rightPaintZ = [-6.8, 0.5, 5.2, 7.4];
+  for (const pz of rightPaintZ) {
+    if (Math.abs(pz) < halfW - 1.6) {
+      group.add(createSquarePainting(halfW - 0.06, 2.45, pz, -Math.PI / 2, 1.25, blackTrimMat));
+    }
+  }
+  group.add(createSquarePainting(halfW - 0.06, 5.1, -4.2, -Math.PI / 2, 1.35, blackTrimMat));
+  group.add(createSquarePainting(halfW - 0.06, 5.1, 2.6, -Math.PI / 2, 1.35, blackTrimMat));
+
+  // Extra Diner Waiting Chairs sitting against the Bathroom / Back Rooms wall (clear of doors)
+  const addWallChair = (cz) => {
+    const cg = new THREE.Group();
+    cg.position.set(halfW - 0.45, 0, cz);
+    cg.rotation.y = -Math.PI / 2;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.12, 0.62), redVinylMat);
+    seat.position.y = 0.46;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.52, 0.12), redVinylMat);
+    back.position.set(0, 0.76, -0.25);
+    cg.add(seat, back);
+    for (const lx of [-0.28, 0.28]) {
+      for (const lz of [-0.24, 0.24]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.44, 6), chromeMat);
+        leg.position.set(lx, 0.22, lz);
+        cg.add(leg);
+      }
+    }
+    group.add(cg);
+  };
+  for (const cz of [-7.0, -5.8, 4.6, 5.8, 7.0]) {
+    if (Math.abs(cz) < halfW - 1.5 && cz > -halfW + 4.4) {
+      addWallChair(cz);
+    }
+  }
+
+  // Stainless Trash Bin & Wall-Mounted Fire Extinguisher on Bathroom / Back Rooms wall
+  const trashBin = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.85, 0.55), stainlessMat);
+  trashBin.position.set(halfW - 0.38, 0.425, 0.55);
+  group.add(trashBin);
+
+  const extGroup = new THREE.Group();
+  extGroup.position.set(halfW - 0.14, 1.45, 1.35);
+  const extCyl = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.09, 0.09, 0.46, 8),
+    new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.4 })
+  );
+  const extNozzle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.12), blackTrimMat);
+  extNozzle.position.y = 0.27;
+  extGroup.add(extCyl, extNozzle);
+  group.add(extGroup);
 
   // =========================================================================
   // SIDE 4: ENTRANCE SIDE (+Z, Front Wall) — Glass Double Doors + Sidelights + Waiting Area

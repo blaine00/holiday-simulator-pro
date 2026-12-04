@@ -79,8 +79,8 @@ composer.addPass(new RenderPass(scene, camera));
 
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.50,
-  0.42,
+  0.36,
+  0.34,
   0.96
 );
 composer.addPass(bloomPass);
@@ -223,8 +223,38 @@ function rebuildLights() {
       density: state.lightDensity,
       seed: state.seed,
       detail: state.detail,
+      advancedLighting: state.advancedLighting,
     });
     scene.add(currentLights.group);
+  }
+}
+
+function applyAdvancedLighting() {
+  // Never flood the scene with uniform RoomEnvironment ambient; keep deep shadows so local point lights pop!
+  scene.environment = null;
+  renderer.toneMappingExposure = 1.05;
+
+  // Give tree needles & surrounding surfaces subtle satin sheen so point lights reflect without harsh bloom blobs
+  if (currentTree) {
+    currentTree.group.traverse((obj) => {
+      if (obj.isMesh && obj.material && typeof obj.material.roughness === 'number') {
+        if (obj.material.userData.baseRoughness === undefined) {
+          obj.material.userData.baseRoughness = obj.material.roughness;
+        }
+        obj.material.roughness = state.advancedLighting
+          ? Math.min(obj.material.userData.baseRoughness, 0.48)
+          : obj.material.userData.baseRoughness;
+        obj.material.needsUpdate = true;
+      }
+    });
+  }
+  if (studioFloorMesh && studioFloorMesh.material) {
+    if (studioFloorMesh.material.userData.baseRoughness === undefined) {
+      studioFloorMesh.material.userData.baseRoughness = studioFloorMesh.material.roughness;
+    }
+    studioFloorMesh.material.roughness = state.advancedLighting
+      ? 0.36
+      : studioFloorMesh.material.userData.baseRoughness;
   }
 }
 
@@ -395,6 +425,7 @@ function rebuildTree() {
   rebuildFire();
   rebuildVillage();
   rebuildBackground();
+  applyAdvancedLighting();
 }
 
 function rebuildBackground() {
@@ -579,6 +610,7 @@ function syncUIFromDefaults() {
   setChk('fire-enabled', state.fireEnabled);
   setChk('bloom-enabled', state.bloomEnabled);
   setChk('shadows-enabled', state.shadowsEnabled);
+  setChk('advanced-lighting-enabled', state.advancedLighting);
   setChk('village-enabled', state.villageEnabled);
   setChk('village-houses', state.villageHouses);
   setChk('village-two-story', state.villageTwoStory);
@@ -591,8 +623,25 @@ function syncUIFromDefaults() {
   setChk('village-coaster', state.villageCoaster);
   setVal('view-mode-select', state.viewMode);
   setVal('cinematic-duration-select', state.cinematicDuration);
+  setChk('cinematic-scene-low-upward', state.cinematicShowLowUpward);
+  setChk('cinematic-scene-detail-pan', state.cinematicShowDetailPan);
+  setChk('cinematic-scene-wide-orbit', state.cinematicShowWideOrbit);
+  setChk('cinematic-scene-train', state.cinematicShowTrain);
+  setChk('cinematic-scene-coaster', state.cinematicShowCoaster);
   document.getElementById('cinematic-duration-row').style.display =
     state.viewMode === 'cinematic' ? 'flex' : 'none';
+  document.getElementById('cinematic-scenes-row').style.display =
+    state.viewMode === 'cinematic' ? 'block' : 'none';
+  const setText = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  };
+  setText('topper-glow-val', `${state.topperGlow}%`);
+  setText('light-density-val', `${state.lightDensity}%`);
+  setText('light-glow-val', `${state.lightGlow}%`);
+  setText('room-light-val', `${state.roomLight}%`);
+  setText('village-height-val', `${Number(state.villageHeight).toFixed(2)} m`);
+  setText('village-distance-val', `${Number(state.villageDistance).toFixed(2)} m`);
   setChk('coaster-hills', state.coasterHills);
   setChk('coaster-loops', state.coasterLoops);
   setChk('coaster-corkscrews', state.coasterCorkscrews);
@@ -614,6 +663,7 @@ function syncUIFromDefaults() {
 
 // Initial Build
 syncUIFromDefaults();
+applyAdvancedLighting();
 rebuildTree();
 
 // UI Wiring
@@ -809,6 +859,12 @@ document.getElementById('shadows-enabled').addEventListener('change', (e) => {
   rebuildTree();
 });
 
+document.getElementById('advanced-lighting-enabled').addEventListener('change', (e) => {
+  state.advancedLighting = e.target.checked;
+  applyAdvancedLighting();
+  rebuildLights();
+});
+
 // Panel Tabs (Tree / Village)
 document.getElementById('panel-tabs').addEventListener('click', (e) => {
   const btn = e.target.closest('.tab-btn');
@@ -828,6 +884,7 @@ document.getElementById('panel-tabs').addEventListener('click', (e) => {
 const viewModeSelectEl = document.getElementById('view-mode-select');
 const cinematicDurationRowEl = document.getElementById('cinematic-duration-row');
 const cinematicDurationSelectEl = document.getElementById('cinematic-duration-select');
+const cinematicScenesRowEl = document.getElementById('cinematic-scenes-row');
 const viewWarningEl = document.getElementById('view-warning');
 const crossfadeOverlayEl = document.getElementById('crossfade-overlay');
 
@@ -853,9 +910,13 @@ let fadeProgress = 0;
 let pendingShotAction = null;
 
 function buildCinematicShots() {
-  const shots = ['low-upward', 'detail-pan', 'wide-orbit'];
-  if (state.villageEnabled && state.villageTrain) shots.push('train');
-  if (state.villageEnabled && state.villageCoaster) shots.push('coaster');
+  const shots = [];
+  if (state.cinematicShowLowUpward) shots.push('low-upward');
+  if (state.cinematicShowDetailPan) shots.push('detail-pan');
+  if (state.cinematicShowWideOrbit) shots.push('wide-orbit');
+  if (state.villageEnabled && state.villageTrain && state.cinematicShowTrain) shots.push('train');
+  if (state.villageEnabled && state.villageCoaster && state.cinematicShowCoaster) shots.push('coaster');
+  if (shots.length === 0) shots.push('wide-orbit');
   cinematicShots = shots;
   if (cinematicIdx >= cinematicShots.length) cinematicIdx = 0;
 }
@@ -902,6 +963,7 @@ function applyViewMode(mode, withCrossfade = false) {
     state.viewMode = mode;
     viewModeSelectEl.value = mode;
     cinematicDurationRowEl.style.display = mode === 'cinematic' ? 'flex' : 'none';
+    cinematicScenesRowEl.style.display = mode === 'cinematic' ? 'block' : 'none';
     if (currentVillage) currentVillage.group.visible = true;
     trainViewYaw = 0;
     trainLookKeys.left = false;
@@ -947,6 +1009,135 @@ viewModeSelectEl.addEventListener('change', (e) => {
 cinematicDurationSelectEl.addEventListener('change', (e) => {
   state.cinematicDuration = Number(e.target.value) || 6.5;
   cinematicTimer = 0;
+});
+
+const bindCinematicSceneToggle = (id, key) => {
+  document.getElementById(id).addEventListener('change', (e) => {
+    state[key] = e.target.checked;
+    const prevShot = cinematicShots[cinematicIdx];
+    buildCinematicShots();
+    if (state.viewMode === 'cinematic' && !cinematicShots.includes(prevShot)) {
+      cinematicIdx = 0;
+      cinematicTimer = 0;
+    }
+  });
+};
+bindCinematicSceneToggle('cinematic-scene-low-upward', 'cinematicShowLowUpward');
+bindCinematicSceneToggle('cinematic-scene-detail-pan', 'cinematicShowDetailPan');
+bindCinematicSceneToggle('cinematic-scene-wide-orbit', 'cinematicShowWideOrbit');
+bindCinematicSceneToggle('cinematic-scene-train', 'cinematicShowTrain');
+bindCinematicSceneToggle('cinematic-scene-coaster', 'cinematicShowCoaster');
+
+// Presets Panel (Load from Presets/ folder, Save Current Scene JSON, Load Saved Scene JSON)
+const presetSelectEl = document.getElementById('preset-select');
+const saveSceneBtnEl = document.getElementById('save-scene-btn');
+const loadSceneBtnEl = document.getElementById('load-scene-btn');
+const loadSceneInputEl = document.getElementById('load-scene-input');
+
+function applyScenePresetData(data) {
+  if (!data || typeof data !== 'object') return;
+  for (const key of Object.keys(DEFAULTS)) {
+    if (Object.prototype.hasOwnProperty.call(data, key)) {
+      state[key] = key === 'multiColors' && Array.isArray(data[key]) ? [...data[key]] : data[key];
+    }
+  }
+  syncUIFromDefaults();
+  applyAdvancedLighting();
+  controls.autoRotate = state.autoRotate;
+  updateRoomLighting(state.roomLight);
+  rebuildTree();
+  applyViewMode(state.viewMode, false);
+}
+
+async function loadPresetsList() {
+  const files = new Set();
+  try {
+    const res = await fetch(`Presets/manifest.json?t=${Date.now()}`);
+    if (res.ok) {
+      const list = await res.json();
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (typeof item === 'string' && item.endsWith('.json')) files.add(item);
+        }
+      }
+    }
+  } catch (_) {}
+
+  // Also scan directory listing when served by a local dev server
+  try {
+    const dirRes = await fetch(`Presets/?t=${Date.now()}`);
+    if (dirRes.ok) {
+      const html = await dirRes.text();
+      const matches = html.matchAll(/href="([^"]+\.json)"/gi);
+      for (const m of matches) {
+        const fname = decodeURIComponent(m[1].split('/').pop());
+        if (fname && fname.toLowerCase() !== 'manifest.json') files.add(fname);
+      }
+    }
+  } catch (_) {}
+
+  if (files.size === 0) files.add('Default.json');
+
+  const sorted = Array.from(files).sort((a, b) => {
+    if (a === 'Default.json') return -1;
+    if (b === 'Default.json') return 1;
+    return a.localeCompare(b);
+  });
+
+  presetSelectEl.innerHTML = '';
+  for (const fname of sorted) {
+    const opt = document.createElement('option');
+    opt.value = fname;
+    opt.textContent = fname.replace(/\.json$/i, '').replace(/[-_]+/g, ' ');
+    presetSelectEl.appendChild(opt);
+  }
+}
+
+loadPresetsList();
+
+presetSelectEl.addEventListener('change', async (e) => {
+  const fname = e.target.value;
+  if (!fname) return;
+  try {
+    const res = await fetch(`Presets/${encodeURIComponent(fname)}?t=${Date.now()}`);
+    if (res.ok) {
+      const data = await res.json();
+      applyScenePresetData(data);
+    }
+  } catch (err) {
+    console.warn('Failed to load preset:', fname, err);
+  }
+});
+
+saveSceneBtnEl.addEventListener('click', () => {
+  const json = JSON.stringify(state, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'holiday-scene-preset.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+});
+
+loadSceneBtnEl.addEventListener('click', () => {
+  loadSceneInputEl.click();
+});
+
+loadSceneInputEl.addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+    applyScenePresetData(data);
+  } catch (err) {
+    console.warn('Invalid preset JSON file:', err);
+  } finally {
+    loadSceneInputEl.value = '';
+  }
 });
 
 villageEnabledEl.addEventListener('change', (e) => {

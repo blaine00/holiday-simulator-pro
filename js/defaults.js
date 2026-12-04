@@ -51,10 +51,16 @@ export const DEFAULTS = {
   detail: 'high', // 'low' | 'medium' | 'high' | 'ultra'
   bloomEnabled: true,
   shadowsEnabled: true,
+  advancedLighting: false,
 
   // View Panel
   viewMode: 'free-roam', // 'free-roam' | 'train' | 'coaster' | 'cinematic'
   cinematicDuration: 6.5, // seconds per shot: 4 | 6.5 | 10 | 15 | 20
+  cinematicShowLowUpward: true,
+  cinematicShowDetailPan: true,
+  cinematicShowWideOrbit: true,
+  cinematicShowTrain: true,
+  cinematicShowCoaster: true,
 
   // Christmas Village
   villageEnabled: false,

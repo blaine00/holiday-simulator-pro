@@ -155,6 +155,18 @@ body {
   gap: 10px;
 }
 
+.preset-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.preset-actions .btn-secondary {
+  flex: 1;
+  font-size: 11px;
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
 .panel-kicker,
 .attributes-header {
   font-size: 11px;

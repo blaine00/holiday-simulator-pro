@@ -52,6 +52,7 @@ export function generateChristmasLights({
   density = 100, // 40..160
   seed = 1337,
   detail = 'high',
+  advancedLighting = false,
 }) {
   const group = new THREE.Group();
   group.name = 'ChristmasLights';
@@ -160,6 +161,7 @@ export function generateChristmasLights({
 
     bulbData.push({
       t,
+      pos: pos.clone(),
       baseColor: glowColor,
       lumBoost,
       phase: rng() * Math.PI * 2,
@@ -178,9 +180,40 @@ export function generateChristmasLights({
   group.add(socketMesh);
   group.add(bulbMesh);
 
-  // Add subtle warm point lights on the tree to cast real colored glow onto nearby needles
+  // Accent / Real-Time Dynamic Bounce Lights
   const accentLights = [];
-  if (detail !== 'low') {
+  const dynamicLightClusters = [];
+  const bulbInstantRGB = new Float32Array(bulbCount * 3);
+
+  if (advancedLighting) {
+    // 18 tight local tree-branch lights nestled along the tree tiers
+    const tiers = [
+      { frac: 0.14, count: 5, rMult: 0.95, range: 3.2, baseInt: 1.75 },
+      { frac: 0.36, count: 5, rMult: 0.90, range: 2.8, baseInt: 1.65 },
+      { frac: 0.58, count: 4, rMult: 0.88, range: 2.5, baseInt: 1.50 },
+      { frac: 0.80, count: 4, rMult: 0.85, range: 2.2, baseInt: 1.35 },
+    ];
+    for (let ti = 0; ti < tiers.length; ti++) {
+      const tier = tiers[ti];
+      const y = startY + tier.frac * ySpan;
+      const r = Math.max(0.35, treeMetadata.getContourRadiusAtY(y) * tier.rMult + 0.12);
+      for (let a = 0; a < tier.count; a++) {
+        const ang = (a / tier.count) * Math.PI * 2 + ti * 0.65;
+        const pl = new THREE.PointLight('#ffffff', 0.5, tier.range, 2.0);
+        pl.position.set(Math.cos(ang) * r, y, Math.sin(ang) * r);
+        group.add(pl);
+
+        // Track only the 3 closest bulbs so local flashes/twinkles create crisp real-time light pockets
+        const nearest = bulbData
+          .map((bd, idx) => ({ idx, distSq: bd.pos.distanceToSquared(pl.position) }))
+          .sort((u, v) => u.distSq - v.distSq)
+          .slice(0, 3)
+          .map((item) => item.idx);
+
+        dynamicLightClusters.push({ light: pl, nearest, baseInt: tier.baseInt });
+      }
+    }
+  } else if (detail !== 'low') {
     const numPointLights = detail === 'medium' ? 2 : 3;
     for (let i = 0; i < numPointLights; i++) {
       const frac = 0.25 + (i / numPointLights) * 0.55;
@@ -219,13 +252,43 @@ export function generateChristmasLights({
           intensity = wave > 0 ? 0.85 + wave * 2.1 : 0.45;
         }
 
-        c.copy(d.baseColor).multiplyScalar(intensity * d.lumBoost * glowIntensity);
+        const scalar = intensity * d.lumBoost * glowIntensity;
+        c.copy(d.baseColor).multiplyScalar(scalar);
         bulbMesh.setColorAt(i, c);
+
+        if (advancedLighting) {
+          bulbInstantRGB[i * 3] = d.baseColor.r * intensity;
+          bulbInstantRGB[i * 3 + 1] = d.baseColor.g * intensity;
+          bulbInstantRGB[i * 3 + 2] = d.baseColor.b * intensity;
+        }
       }
       if (bulbMesh.instanceColor) bulbMesh.instanceColor.needsUpdate = true;
 
-      for (const pl of accentLights) {
-        pl.intensity = 1.4 * glowIntensity;
+      if (advancedLighting) {
+        for (const cl of dynamicLightClusters) {
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          const n = cl.nearest.length || 1;
+          for (let k = 0; k < cl.nearest.length; k++) {
+            const bi = cl.nearest[k] * 3;
+            rSum += bulbInstantRGB[bi];
+            gSum += bulbInstantRGB[bi + 1];
+            bSum += bulbInstantRGB[bi + 2];
+          }
+          const avgR = rSum / n;
+          const avgG = gSum / n;
+          const avgB = bSum / n;
+          const peak = Math.max(0.001, avgR, avgG, avgB);
+          cl.light.color.setRGB(avgR / peak, avgG / peak, avgB / peak);
+          // Balanced high-contrast curve: dark when local bulbs dim, rich colored bounce when bright
+          const localNorm = THREE.MathUtils.clamp((avgR + avgG + avgB) / 2.4, 0, 1.25);
+          cl.light.intensity = cl.baseInt * (0.04 + Math.pow(localNorm, 1.65)) * glowIntensity;
+        }
+      } else {
+        for (const pl of accentLights) {
+          pl.intensity = 1.4 * glowIntensity;
+        }
       }
     },
     dispose() {

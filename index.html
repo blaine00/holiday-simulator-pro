@@ -74,7 +74,51 @@
           <option value="20">20 seconds</option>
         </select>
       </div>
+      <div id="cinematic-scenes-row" style="display: none;">
+        <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 5px; font-weight: 500;">Cinematic Scenes</div>
+        <div class="coaster-toggles">
+          <label class="checkbox-pill">
+            <input type="checkbox" id="cinematic-scene-low-upward" checked />
+            <span>Low Upward</span>
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="cinematic-scene-detail-pan" checked />
+            <span>Detail Pan</span>
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="cinematic-scene-wide-orbit" checked />
+            <span>Wide Orbit</span>
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="cinematic-scene-train" checked />
+            <span>Train</span>
+          </label>
+          <label class="checkbox-pill">
+            <input type="checkbox" id="cinematic-scene-coaster" checked />
+            <span>Coaster</span>
+          </label>
+        </div>
+      </div>
       <div id="view-warning" class="view-warning" role="status" aria-live="polite"></div>
+    </section>
+
+    <!-- Presets Panel -->
+    <section class="view-panel preset-panel" id="preset-panel" aria-label="Presets Panel">
+      <div class="view-panel-row">
+        <span class="panel-kicker">Presets</span>
+        <select id="preset-select" class="select-input">
+          <option value="Default.json" selected>Default</option>
+        </select>
+      </div>
+      <div class="preset-actions">
+        <button id="save-scene-btn" class="btn-secondary btn-small" title="Save current setup to a JSON file">
+          💾 Save Current Scene
+        </button>
+        <button id="load-scene-btn" class="btn-secondary btn-small" title="Load a saved JSON scene file from your computer">
+          📂 Load Saved Scene
+        </button>
+        <input type="file" id="load-scene-input" accept=".json,application/json" style="display: none;" />
+      </div>
     </section>
 
     <!-- Attributes Panel -->
@@ -355,6 +399,10 @@
           <label class="checkbox-row">
             <input type="checkbox" id="shadows-enabled" checked />
             <span>Cast Shadows</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="advanced-lighting-enabled" />
+            <span>Advanced Lighting</span>
           </label>
         </div>
       </section>

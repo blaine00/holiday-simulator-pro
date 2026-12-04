@@ -4699,3 +4699,5 @@ generatePictureArtwork: function(width, height, type, pal) {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = RetroTileEngine;
 }
+
+export { RetroTileEngine };
