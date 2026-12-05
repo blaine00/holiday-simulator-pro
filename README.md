@@ -1,6 +1,6 @@
 # Holiday Simulator Pro
 
-**Version 0.9.1**
+**Version 0.9.2**
 
 An interactive, procedural 3D holiday scene simulator built with **Three.js**. My goal is to provide something that's fun to tweak and will hopefully bring you a little joy during the holiday seasons. Currently, it is designed around Christmas decor, but I'm planning on also implementing other holidays and seasons as well. Make a holiday scene that is classic, modern, fantastical, absurd, or all of the above. My intention, was to have something to project to the TV during Christmas parties or gatherings. Have fun with it and come up with your own use-case.
 
