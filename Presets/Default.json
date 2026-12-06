@@ -23,6 +23,7 @@
   "ornLetters": false,
   "ornCosmic": false,
   "ornPortraits": false,
+  "ornTeardrops": false,
   "lightsEnabled": true,
   "lightType": "mini",
   "lightPalette": "multicolor",

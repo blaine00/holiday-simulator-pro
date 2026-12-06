@@ -1,0 +1,125 @@
+/**
+ * Curated list of 100 gifts across classic kids toys, adult gift ideas,
+ * and absurd holiday surprises.
+ */
+export const GIFT_IDEAS = [
+  // Classic Kids Toys (34)
+  'a Classic Wooden Train Set',
+  'a Red Flyer Wagon',
+  'a Giant Teddy Bear',
+  'a Rocking Horse',
+  'a Box of 64 Crayons',
+  'a Tin Wind-Up Robot',
+  'a Colorful Kaleidoscope',
+  'a Set of Wooden Building Blocks',
+  'a Remote-Control Monster Truck',
+  'a Glowing Yoyo',
+  'a Classic Etch A Sketch',
+  'a Porcelain Tea Set',
+  'a Bag of Glass Marbles',
+  'a Plush Triceratops',
+  'a Toy Fire Truck with Sirens',
+  'a Classic Metal Slinky',
+  'a LEGO Castle Kit',
+  'a Handheld Pinball Game',
+  'a Pair of Roller Skates',
+  'a Light-Up Jump Rope',
+  'a Model Airplane Kit',
+  'a Bubble-Blowing Lawn Mower',
+  'a Jack-in-the-Box',
+  'a Toy Accordion',
+  'a Glow-in-the-Dark Star Map',
+  'a Miniature Dollhouse',
+  'a Bouncy Pogo Stick',
+  'a Finger Paint Studio',
+  'a Walkie-Talkie Set',
+  'a Toy Telescope',
+  'a Spinning Top',
+  'a Sock Monkey',
+  'a Classic Board Game',
+  'a Magic Tricks Kit',
+
+  // Adult Gift Ideas (33)
+  'an Espresso Machine',
+  'a Cashmere Scarf',
+  'a Cast Iron Skillet',
+  'a Weighted Blanket',
+  'a Pair of Noise-Canceling Headphones',
+  'a French Press Coffee Maker',
+  'a Cedarwood Scented Candle',
+  'a Leather Journal and Fountain Pen',
+  'a Cozy Pair of Wool Slippers',
+  'a Bottle of Aged Balsamic Vinegar',
+  'an Electric Milk Frother',
+  'a Bonsai Tree Starter Kit',
+  'a Stainless Steel Pour-Over Kettle',
+  'a Vinyl Record of Holiday Jazz',
+  'a Handcrafted Ceramic Mug',
+  'a Luxury Bathrobe',
+  'a Brass Desk Lamp',
+  'a Gourmet Hot Sauce Tasting Set',
+  'a Portable Bluetooth Speaker',
+  'a Silk Sleep Mask',
+  'a Cheese Board and Knife Set',
+  'an Indoor Herb Garden',
+  'a Pocket Multi-Tool',
+  'a Set of Whiskey Stones',
+  'a Warm Flannel Throw',
+  'a Mechanical Keyboard',
+  'an E-Reader',
+  'a Box of Artisan Truffles',
+  'a Travel Espresso Tumbler',
+  'a Yoga Mat and Cork Block',
+  'a Star-Gazing Binoculars Set',
+  'a Personalized Apron',
+  'a Cozy Pair of Holiday Socks',
+
+  // Absurd Gifts (33)
+  'a Live Lobster in a Tiny Tuxedo',
+  'a Single Left Mitten Subscription',
+  'a Framed Portrait of a Confused Pigeon',
+  'a 10-Pound Wheel of Mystery Cheese',
+  'an Inflatable T-Rex Costume',
+  'a Jar of Artisanal Mountain Air',
+  'a Yodeling Pickle',
+  'a Gold-Plated Potato',
+  'a Tiny Hat for a Houseplant',
+  'a Book Titled How to Talk to Your Toaster',
+  'a Suspiciously Heavy Rubber Duck',
+  'a One-Way Ticket to the Moon (Pending Approval)',
+  'a Bag of Pre-Tangled Christmas Lights',
+  'a Squirrel-Sized Picnic Table',
+  'a Lifetime Supply of Invisible Ink',
+  'a Taxidermied Snowball',
+  'a Bagpipe Starter Kit for Beginners',
+  'a Glow-in-the-Dark Toilet Seat',
+  'a Pet Rock with a Tiny Passport',
+  'a Half-Eaten Gingerbread Mansion',
+  'a Manual for Time Travel (Missing Page 4)',
+  'a Velvet Painting of a Raccoon Playing Jazz',
+  'a Pair of Sunglasses for a Goldfish',
+  'a 50-Gallon Drum of Maple Syrup',
+  'an Alarm Clock That Only Screams Jingle Bells',
+  'a Certificate Naming You Duke of a Small Puddle',
+  'a Toaster That Burns Selfies Into Bread',
+  'a Unicycle with Square Wheels',
+  'a Collection of Slightly Damp Stamps',
+  'a Sweater Knitted Exclusively for a Giraffe',
+  'a Confetti Cannon Loaded with Glitter',
+  'a Mystery Box Containing Another Smaller Box',
+  "a Squirrel's Handwritten Apology Letter",
+];
+
+let lastGiftIndex = -1;
+
+/**
+ * Picks a random gift name from GIFT_IDEAS, avoiding immediate repeats.
+ */
+export function getRandomGiftName() {
+  let idx = Math.floor(Math.random() * GIFT_IDEAS.length);
+  if (GIFT_IDEAS.length > 1 && idx === lastGiftIndex) {
+    idx = (idx + 1 + Math.floor(Math.random() * (GIFT_IDEAS.length - 1))) % GIFT_IDEAS.length;
+  }
+  lastGiftIndex = idx;
+  return GIFT_IDEAS[idx];
+}

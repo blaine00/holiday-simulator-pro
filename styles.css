@@ -640,6 +640,92 @@ body.ui-hidden .toggle-panel-btn {
   transform: translateX(-50%) translateY(0);
 }
 
+/* Unwrapped Gift Toast */
+.gift-unwrap-toast {
+  position: fixed;
+  top: 78px;
+  left: 50%;
+  transform: translateX(-50%) translateY(10px) scale(0.96);
+  z-index: 35;
+  max-width: min(90vw, 680px);
+  text-align: center;
+  background: rgba(13, 19, 33, 0.84);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: 999px;
+  padding: 10px 26px;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #fef3c7;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.gift-unwrap-name {
+  font-family: "Dancing Script", "Segoe Script", "Apple Chancery", "Brush Script MT", cursive;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #fde68a;
+  margin-left: 2px;
+}
+
+.gift-unwrap-toast.active {
+  animation: giftGoldenGlow 3.6s ease-in-out forwards;
+}
+
+@keyframes giftGoldenGlow {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(10px) scale(0.95);
+    border-color: rgba(251, 191, 36, 0.35);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45), 0 0 0 rgba(251, 191, 36, 0);
+    text-shadow: 0 0 0 rgba(251, 191, 36, 0);
+  }
+  12% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1.02);
+    border-color: rgba(253, 224, 71, 0.95);
+    box-shadow:
+      0 10px 32px rgba(0, 0, 0, 0.5),
+      0 0 22px rgba(251, 191, 36, 0.7),
+      0 0 44px rgba(245, 158, 11, 0.45);
+    text-shadow:
+      0 0 12px rgba(253, 224, 71, 0.95),
+      0 0 26px rgba(245, 158, 11, 0.8),
+      0 0 42px rgba(251, 191, 36, 0.55);
+  }
+  40% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+    border-color: rgba(251, 191, 36, 0.85);
+    box-shadow:
+      0 10px 30px rgba(0, 0, 0, 0.48),
+      0 0 28px rgba(251, 191, 36, 0.85),
+      0 0 56px rgba(245, 158, 11, 0.55);
+    text-shadow:
+      0 0 16px rgba(253, 224, 71, 1),
+      0 0 32px rgba(245, 158, 11, 0.85),
+      0 0 50px rgba(251, 191, 36, 0.65);
+  }
+  72% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+    border-color: rgba(251, 191, 36, 0.45);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45), 0 0 10px rgba(251, 191, 36, 0.25);
+    text-shadow: 0 0 6px rgba(251, 191, 36, 0.3);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px) scale(0.98);
+    border-color: rgba(251, 191, 36, 0.2);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), 0 0 0 rgba(251, 191, 36, 0);
+    text-shadow: 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
 /* Control Panel Tabs */
 .panel-tabs {
   display: flex;
@@ -654,9 +740,10 @@ body.ui-hidden .toggle-panel-btn {
   border: none;
   border-bottom: 2px solid transparent;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 8px 10px 10px;
+  padding: 8px 6px 10px;
+  white-space: nowrap;
   cursor: pointer;
   transition: color 0.15s, border-color 0.15s, background 0.15s;
   border-radius: 8px 8px 0 0;

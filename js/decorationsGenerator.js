@@ -621,6 +621,7 @@ function createSerifLetterTexture(letter, fillColor, isWood) {
 export function generateOrnaments({
   treeMetadata,
   glassBalls = true,
+  teardrops = false,
   candyCanes = false,
   ribbons = false,
   snowflakes = false,
@@ -634,7 +635,16 @@ export function generateOrnaments({
   const group = new THREE.Group();
   group.name = 'Ornaments';
 
-  if (!glassBalls && !candyCanes && !ribbons && !snowflakes && !letters && !cosmicOrbs && !portraits) {
+  if (
+    !glassBalls &&
+    !teardrops &&
+    !candyCanes &&
+    !ribbons &&
+    !snowflakes &&
+    !letters &&
+    !cosmicOrbs &&
+    !portraits
+  ) {
     return group;
   }
 
@@ -645,6 +655,66 @@ export function generateOrnaments({
   const detailMult = detail === 'low' ? 0.5 : detail === 'medium' ? 0.78 : 1.0;
 
   const dummy = new THREE.Object3D();
+
+  // Per-ornament swing & unique piano note tracking
+  let nextNoteIdx = 0;
+  const instancedEntries = new Map();
+  const groupEntries = new Map();
+  const activeSwings = new Set();
+  const _pivotVec = new THREE.Vector3();
+  const _swingEuler = new THREE.Euler();
+
+  const registerInstanced = (meshes, idx, pos, rot, scale, pivotOffset = new THREE.Vector3(0, 0.098, 0)) => {
+    const pivotLocal = pivotOffset.clone();
+    const anchorWorld = pivotLocal.clone().multiplyScalar(scale).applyEuler(rot).add(pos);
+    const entry = {
+      kind: 'instanced',
+      meshes,
+      idx,
+      basePos: pos.clone(),
+      baseRot: rot.clone(),
+      baseScale: scale,
+      pivotLocal,
+      anchorWorld,
+      noteIdx: nextNoteIdx++,
+      t: 0,
+      amp: 0,
+    };
+    for (const m of meshes) {
+      let arr = instancedEntries.get(m);
+      if (!arr) {
+        arr = [];
+        instancedEntries.set(m, arr);
+      }
+      arr[idx] = entry;
+      m.userData.isOrnament = true;
+    }
+  };
+
+  const registerGroup = (obj, pivotOffset = new THREE.Vector3(0, 0.098, 0)) => {
+    const pivotLocal = pivotOffset.clone();
+    const scale = obj.scale.x;
+    const anchorWorld = pivotLocal.clone().multiplyScalar(scale).applyEuler(obj.rotation).add(obj.position);
+    const entry = {
+      kind: 'group',
+      obj,
+      basePos: obj.position.clone(),
+      baseRot: obj.rotation.clone(),
+      baseScale: scale,
+      pivotLocal,
+      anchorWorld,
+      noteIdx: nextNoteIdx++,
+      t: 0,
+      amp: 0,
+    };
+    groupEntries.set(obj, entry);
+    obj.traverse((o) => {
+      if (o.isMesh) {
+        o.userData.isOrnament = true;
+        o.userData.ornamentRoot = obj;
+      }
+    });
+  };
 
   // 1. Glass Balls
   if (glassBalls) {
@@ -689,11 +759,83 @@ export function generateOrnaments({
       ballMesh.setMatrixAt(i, dummy.matrix);
       capMesh.setMatrixAt(i, dummy.matrix);
       ballMesh.setColorAt(i, ballColors[i % ballColors.length]);
+      registerInstanced([ballMesh, capMesh], i, dummy.position, dummy.rotation, s, new THREE.Vector3(0, 0.098, 0));
     }
     ballMesh.instanceMatrix.needsUpdate = true;
     capMesh.instanceMatrix.needsUpdate = true;
+    ballMesh.computeBoundingBox();
+    ballMesh.computeBoundingSphere();
+    capMesh.computeBoundingBox();
+    capMesh.computeBoundingSphere();
     if (ballMesh.instanceColor) ballMesh.instanceColor.needsUpdate = true;
     group.add(ballMesh, capMesh);
+  }
+
+  // 1b. Glass Teardrops
+  if (teardrops) {
+    const count = Math.round(36 * detailMult);
+    const dropGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.0, -0.155),
+        new THREE.Vector2(0.014, -0.115),
+        new THREE.Vector2(0.044, -0.065),
+        new THREE.Vector2(0.064, -0.015),
+        new THREE.Vector2(0.056, 0.032),
+        new THREE.Vector2(0.032, 0.066),
+        new THREE.Vector2(0.015, 0.085),
+        new THREE.Vector2(0.0, 0.088),
+      ],
+      18
+    );
+    const capGeo = new THREE.CylinderGeometry(0.015, 0.017, 0.022, 8);
+    capGeo.translate(0, 0.095, 0);
+
+    const dropMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.1,
+      metalness: 0.78,
+    });
+    const capMat = new THREE.MeshStandardMaterial({
+      color: '#eab308',
+      roughness: 0.3,
+      metalness: 0.85,
+    });
+
+    const dropMesh = new THREE.InstancedMesh(dropGeo, dropMat, count);
+    const capMesh = new THREE.InstancedMesh(capGeo, capMat, count);
+    dropMesh.castShadow = castShadow;
+
+    const dropColors = ['#dc2626', '#eab308', '#0ea5e9', '#059669', '#9333ea', '#f1f5f9'].map(
+      (c) => new THREE.Color(c)
+    );
+
+    let golden = 0.9;
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.3 + rng() * 0.4) / count;
+      const y = startY + t * ySpan * 0.94;
+      const r = treeMetadata.getContourRadiusAtY(y) * (0.9 + rng() * 0.11);
+      golden += 2.39996;
+      const angle = golden + (rng() - 0.5) * 0.42;
+
+      dummy.position.set(Math.cos(angle) * r, y - 0.06, Math.sin(angle) * r);
+      dummy.rotation.set((rng() - 0.5) * 0.12, angle, (rng() - 0.5) * 0.12);
+      const s = (0.85 + rng() * 0.35) * (1 - t * 0.24);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+
+      dropMesh.setMatrixAt(i, dummy.matrix);
+      capMesh.setMatrixAt(i, dummy.matrix);
+      dropMesh.setColorAt(i, dropColors[i % dropColors.length]);
+      registerInstanced([dropMesh, capMesh], i, dummy.position, dummy.rotation, s, new THREE.Vector3(0, 0.106, 0));
+    }
+    dropMesh.instanceMatrix.needsUpdate = true;
+    capMesh.instanceMatrix.needsUpdate = true;
+    dropMesh.computeBoundingBox();
+    dropMesh.computeBoundingSphere();
+    capMesh.computeBoundingBox();
+    capMesh.computeBoundingSphere();
+    if (dropMesh.instanceColor) dropMesh.instanceColor.needsUpdate = true;
+    group.add(dropMesh, capMesh);
   }
 
   // 2. Candy Canes
@@ -723,8 +865,11 @@ export function generateOrnaments({
       dummy.scale.setScalar(s);
       dummy.updateMatrix();
       caneMesh.setMatrixAt(i, dummy.matrix);
+      registerInstanced([caneMesh], i, dummy.position, dummy.rotation, s, new THREE.Vector3(0.045, 0.098, 0));
     }
     caneMesh.instanceMatrix.needsUpdate = true;
+    caneMesh.computeBoundingBox();
+    caneMesh.computeBoundingSphere();
     group.add(caneMesh);
   }
 
@@ -756,8 +901,11 @@ export function generateOrnaments({
       dummy.updateMatrix();
       bowMesh.setMatrixAt(i, dummy.matrix);
       bowMesh.setColorAt(i, ribbonColors[i % ribbonColors.length]);
+      registerInstanced([bowMesh], i, dummy.position, dummy.rotation, s, new THREE.Vector3(0, 0.06, 0));
     }
     bowMesh.instanceMatrix.needsUpdate = true;
+    bowMesh.computeBoundingBox();
+    bowMesh.computeBoundingSphere();
     if (bowMesh.instanceColor) bowMesh.instanceColor.needsUpdate = true;
     group.add(bowMesh);
   }
@@ -789,6 +937,7 @@ export function generateOrnaments({
       const s = (0.85 + rng() * 0.3) * (1 - t * 0.2);
       mesh.scale.setScalar(s);
       mesh.castShadow = castShadow;
+      registerGroup(mesh, new THREE.Vector3(0, 0.11, 0));
       group.add(mesh);
     }
   }
@@ -832,11 +981,13 @@ export function generateOrnaments({
       mesh.rotation.set(0.08, -angle + Math.PI / 2, (rng() - 0.5) * 0.22);
       const s = (0.95 + rng() * 0.28) * (1 - t * 0.18);
       mesh.scale.setScalar(s);
+      registerGroup(mesh, new THREE.Vector3(0, 0.11, 0));
       group.add(mesh);
     }
   }
 
   // 6. Cosmic Orbs (Clear glass sphere with 2-color pulsing particles + faint glassy reflection)
+  const orbUpdaters = [];
   if (cosmicOrbs) {
     const orbCount = Math.round(22 * detailMult);
     const particlesPerOrb =
@@ -865,7 +1016,6 @@ export function generateOrnaments({
 
     const isStarburst = detail === 'high' || detail === 'ultra';
     const particleTex = isStarburst ? createStarburstTexture() : createWaterDropletTexture();
-    const orbUpdaters = [];
     let golden = 2.1;
 
     for (let i = 0; i < orbCount; i++) {
@@ -1001,12 +1151,9 @@ export function generateOrnaments({
         glassMat.uniforms.uPulse.value = 0.4 + 0.6 * (Math.sin(elapsed * 2.8 + orbPhase) * 0.5 + 0.5);
       });
 
+      registerGroup(orbGroup, new THREE.Vector3(0, 0.123, 0));
       group.add(orbGroup);
     }
-
-    group.userData.update = (elapsed) => {
-      for (const fn of orbUpdaters) fn(elapsed);
-    };
   }
 
   // 7. Portrait Ornaments (Flat square framed photos generated via tilegenengine.js)
@@ -1072,9 +1219,81 @@ export function generateOrnaments({
       backPhoto.rotation.y = Math.PI;
       ornament.add(backPhoto);
 
+      registerGroup(ornament, new THREE.Vector3(0, 0.111, 0));
       group.add(ornament);
     }
   }
+
+  group.userData.tapOrnament = (hitObj, instanceId) => {
+    let entry = null;
+    if (hitObj && hitObj.isInstancedMesh && instanceId !== undefined) {
+      const arr = instancedEntries.get(hitObj);
+      if (arr) entry = arr[instanceId];
+    } else if (hitObj) {
+      const root = hitObj.userData.ornamentRoot || hitObj;
+      entry = groupEntries.get(root) || null;
+    }
+    if (!entry) return null;
+
+    entry.t = 0;
+    entry.amp = 0.48;
+    activeSwings.add(entry);
+    return entry.noteIdx;
+  };
+
+  group.userData.update = (elapsed, dt = 0.016) => {
+    if (orbUpdaters.length > 0) {
+      for (const fn of orbUpdaters) fn(elapsed);
+    }
+    if (activeSwings.size > 0) {
+      for (const entry of activeSwings) {
+        entry.t += dt;
+        const decay = Math.exp(-1.15 * entry.t);
+        const swingAng = entry.amp * decay * Math.sin(5.8 * entry.t);
+
+        _swingEuler.set(
+          entry.baseRot.x + swingAng * 0.45,
+          entry.baseRot.y,
+          entry.baseRot.z + swingAng
+        );
+        _pivotVec
+          .copy(entry.pivotLocal)
+          .multiplyScalar(entry.baseScale)
+          .applyEuler(_swingEuler);
+
+        if (entry.kind === 'instanced') {
+          dummy.position.copy(entry.anchorWorld).sub(_pivotVec);
+          dummy.rotation.copy(_swingEuler);
+          dummy.scale.setScalar(entry.baseScale);
+          dummy.updateMatrix();
+          for (const m of entry.meshes) {
+            m.setMatrixAt(entry.idx, dummy.matrix);
+            m.instanceMatrix.needsUpdate = true;
+          }
+        } else {
+          entry.obj.position.copy(entry.anchorWorld).sub(_pivotVec);
+          entry.obj.rotation.copy(_swingEuler);
+        }
+
+        if (entry.amp * decay < 0.002) {
+          if (entry.kind === 'instanced') {
+            dummy.position.copy(entry.basePos);
+            dummy.rotation.copy(entry.baseRot);
+            dummy.scale.setScalar(entry.baseScale);
+            dummy.updateMatrix();
+            for (const m of entry.meshes) {
+              m.setMatrixAt(entry.idx, dummy.matrix);
+              m.instanceMatrix.needsUpdate = true;
+            }
+          } else {
+            entry.obj.position.copy(entry.basePos);
+            entry.obj.rotation.copy(entry.baseRot);
+          }
+          activeSwings.delete(entry);
+        }
+      }
+    }
+  };
 
   return group;
 }
@@ -1090,57 +1309,109 @@ export function generateGarland({
   group.name = 'Garland';
   if (style === 'none') return group;
 
-  const startY = treeMetadata.startY + 0.2;
-  const endY = treeMetadata.height - 0.45;
+  const rng = createRNG(4042);
+  const startY = treeMetadata.startY + 0.18;
+  const endY = treeMetadata.height - 0.42;
   const ySpan = endY - startY;
-  const turns = 6.5;
-  const steps = detail === 'low' ? 140 : 240;
+  const K = 22;
+  const subSteps = 16;
+  const turns = 3.6;
 
+  // Scalloped swag path wrapping around the tree contour (ported from kellyvillage.html)
   const pts = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const y = startY + t * ySpan;
-    const r = treeMetadata.getContourRadiusAtY(y) * 1.01;
-    const drape = Math.abs(Math.sin(t * turns * Math.PI * 3)) * 0.085 * (1 - t * 0.5);
-    const angle = t * turns * Math.PI * 2 + 1.1;
-    pts.push(new THREE.Vector3(Math.cos(angle) * r, y - drape, Math.sin(angle) * r));
-  }
-  const curve = new THREE.CatmullRomCurve3(pts);
-
-  if (style === 'gold-tinsel' || style === 'silver-tinsel') {
-    const color = style === 'gold-tinsel' ? '#f59e0b' : '#e2e8f0';
-    const tubeGeo = new THREE.TubeGeometry(curve, steps, 0.036, 7, false);
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      roughness: 0.22,
-      metalness: 0.88,
-    });
-    group.add(new THREE.Mesh(tubeGeo, mat));
-  } else {
-    // Beaded garland (red-gold-beads or popcorn-cranberry)
-    const count = detail === 'low' ? 150 : 280;
-    const beadGeo = new THREE.SphereGeometry(0.026, 8, 6);
-    const beadMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: style === 'popcorn-cranberry' ? 0.78 : 0.2,
-      metalness: style === 'popcorn-cranberry' ? 0.0 : 0.75,
-    });
-    const beads = new THREE.InstancedMesh(beadGeo, beadMat, count);
-    const dummy = new THREE.Object3D();
-    const c1 = new THREE.Color(style === 'popcorn-cranberry' ? '#fef3c7' : '#dc2626');
-    const c2 = new THREE.Color(style === 'popcorn-cranberry' ? '#991b1b' : '#f59e0b');
-
-    for (let i = 0; i < count; i++) {
-      const t = i / (count - 1);
-      dummy.position.copy(curve.getPointAt(t));
-      dummy.scale.setScalar(i % 2 === 0 ? 1.05 : 0.82);
-      dummy.updateMatrix();
-      beads.setMatrixAt(i, dummy.matrix);
-      beads.setColorAt(i, i % 3 === 0 ? c2 : c1);
+  for (let k = 0; k < K; k++) {
+    const t0 = k / K;
+    const t1 = (k + 1) / K;
+    for (let s = 0; s < subSteps; s++) {
+      const u = s / subSteps;
+      const t = t0 + (t1 - t0) * u;
+      const y = startY + t * ySpan;
+      const r = treeMetadata.getContourRadiusAtY(y) * 0.99 + 0.025;
+      const angle = t * turns * Math.PI * 2 + 1.0;
+      const droop = (0.09 + 0.12 * (1 - t)) * Math.sin(Math.PI * u);
+      pts.push(new THREE.Vector3(Math.cos(angle) * r, y - droop, Math.sin(angle) * r));
     }
-    beads.instanceMatrix.needsUpdate = true;
-    if (beads.instanceColor) beads.instanceColor.needsUpdate = true;
-    group.add(beads);
+  }
+
+  const isTinsel = style === 'gold-tinsel' || style === 'silver-tinsel';
+  const isPopcorn = style === 'popcorn-cranberry';
+  const isPearls = style === 'pearls';
+
+  const spacing = isTinsel ? 0.0095 : isPopcorn ? 0.045 : 0.038;
+  const samples = [];
+  let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = pts[i].distanceTo(pts[i - 1]);
+    acc += seg;
+    while (acc >= spacing) {
+      acc -= spacing;
+      samples.push(pts[i].clone().lerp(pts[i - 1], acc / seg));
+    }
+  }
+
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const sc = new THREE.Vector3();
+
+  if (isTinsel) {
+    const densMult = detail === 'low' ? 1.5 : detail === 'medium' ? 2.2 : detail === 'ultra' ? 3.5 : 2.8;
+    const per = Math.max(1, Math.round(densMult));
+    const total = samples.length * per;
+    const geo = new THREE.PlaneGeometry(0.0085, 0.095);
+    const mat = new THREE.MeshStandardMaterial({
+      color: style === 'gold-tinsel' ? '#e9b949' : '#dfe5ec',
+      metalness: 0.95,
+      roughness: 0.24,
+      side: THREE.DoubleSide,
+    });
+    const im = new THREE.InstancedMesh(geo, mat, total);
+    let idx = 0;
+    for (const p of samples) {
+      for (let j = 0; j < per; j++) {
+        e.set(rng() * Math.PI * 2, rng() * Math.PI * 2, rng() * Math.PI * 2);
+        q.setFromEuler(e);
+        sc.setScalar(0.7 + rng() * 0.6);
+        m.compose(p, q, sc);
+        im.setMatrixAt(idx++, m);
+      }
+    }
+    im.instanceMatrix.needsUpdate = true;
+    group.add(im);
+  } else {
+    const n = samples.length;
+    const geo = isPopcorn
+      ? new THREE.IcosahedronGeometry(0.022, 0)
+      : new THREE.SphereGeometry(0.021, 10, 8);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: isPopcorn ? 0.88 : 0.16,
+      metalness: style === 'red-gold-beads' ? 0.65 : 0.12,
+    });
+    const im = new THREE.InstancedMesh(geo, mat, n);
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < n; i++) {
+      const p = samples[i];
+      const pop = isPopcorn && i % 4 !== 3;
+      e.set(rng() * Math.PI * 2, rng() * Math.PI * 2, 0);
+      q.setFromEuler(e);
+      sc.setScalar(pop ? 1.0 + rng() * 0.45 : 1.0);
+      m.compose(p, q, sc);
+      im.setMatrixAt(i, m);
+
+      if (style === 'red-gold-beads') {
+        tmpCol.set(i % 3 === 0 ? '#e9b949' : '#c0101c');
+      } else if (isPearls) {
+        tmpCol.set('#f4efe6');
+      } else {
+        tmpCol.set(pop ? '#fff3d6' : '#a3001a');
+      }
+      im.setColorAt(i, tmpCol);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    group.add(im);
   }
 
   return group;
@@ -1190,13 +1461,41 @@ export function createTreeSkirt(style = 'red-velvet') {
 
 // ---------- Presents Under the Tree ----------
 
-export function generatePresents({ seed = 1337, castShadow = true }) {
+export function generatePresents({ seed = 1337, castShadow = true, fadeIn = false }) {
   const group = new THREE.Group();
   group.name = 'Presents';
 
   const rng = createRNG(seed + 7777);
   const wraps = ['#dc2626', '#15803d', '#1d4ed8', '#d97706', '#f1f5f9', '#7e22ce'];
   const ribbons = ['#facc15', '#f8fafc', '#dc2626', '#16a34a'];
+  const confettiPalette = ['#facc15', '#ef4444', '#22c55e', '#3b82f6', '#ec4899', '#f8fafc'];
+
+  const activeBursts = [];
+  const activeLids = [];
+  const gifts = [];
+  const fadeMaterials = [];
+  let fadeProgress = fadeIn ? 0.0 : 1.0;
+
+  let poofPhase = 'idle'; // 'idle' | 'waiting' | 'poofing' | 'done'
+  let poofTimer = 0;
+  let poofGeo = null;
+  let poofMat = null;
+  let poofPos = null;
+  let poofVel = null;
+
+  // Shared soft glow texture for light particles bursting from opened presents
+  const sparkCanvas = document.createElement('canvas');
+  sparkCanvas.width = 32;
+  sparkCanvas.height = 32;
+  const sCtx = sparkCanvas.getContext('2d');
+  const sGrad = sCtx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  sGrad.addColorStop(0, 'rgba(255,255,255,1)');
+  sGrad.addColorStop(0.4, 'rgba(255,230,150,0.75)');
+  sGrad.addColorStop(1, 'rgba(255,200,100,0)');
+  sCtx.fillStyle = sGrad;
+  sCtx.fillRect(0, 0, 32, 32);
+  const sparkTex = new THREE.CanvasTexture(sparkCanvas);
+  sparkTex.colorSpace = THREE.SRGBColorSpace;
 
   const count = 9 + Math.floor(rng() * 5);
   const angleOffset = rng() * Math.PI * 2;
@@ -1206,41 +1505,446 @@ export function generatePresents({ seed = 1337, castShadow = true }) {
     const w = 0.22 + rng() * 0.26;
     const h = 0.14 + rng() * 0.24;
     const d = 0.2 + rng() * 0.24;
+    const lidH = Math.min(0.052, h * 0.34);
 
     const gift = new THREE.Group();
     gift.position.set(Math.cos(angle) * dist, h * 0.5 + 0.055, Math.sin(angle) * dist);
     gift.rotation.y = rng() * Math.PI;
 
     const wrapColor = wraps[Math.floor(rng() * wraps.length)];
-    const boxGeo = new THREE.BoxGeometry(w, h, d);
     const boxMat = new THREE.MeshStandardMaterial({
       color: wrapColor,
       roughness: 0.55,
       metalness: 0.08,
+      transparent: fadeIn,
+      opacity: fadeIn ? 0 : 1,
     });
-    const box = new THREE.Mesh(boxGeo, boxMat);
-    box.castShadow = castShadow;
-    box.receiveShadow = castShadow;
-    gift.add(box);
+    const innerMat = new THREE.MeshStandardMaterial({
+      color: '#1a110b',
+      roughness: 0.9,
+      side: THREE.DoubleSide,
+      transparent: fadeIn,
+      opacity: fadeIn ? 0 : 1,
+    });
+    if (fadeIn) fadeMaterials.push(boxMat, innerMat);
+
+    // Hollow open-top base box (4 walls + bottom + dark interior)
+    const wallT = 0.014;
+    const baseGroup = new THREE.Group();
+    const bottom = new THREE.Mesh(new THREE.BoxGeometry(w, wallT, d), boxMat);
+    bottom.position.y = -h * 0.5 + wallT * 0.5;
+    const wallF = new THREE.Mesh(new THREE.BoxGeometry(w, h, wallT), boxMat);
+    wallF.position.z = d * 0.5 - wallT * 0.5;
+    const wallB = new THREE.Mesh(new THREE.BoxGeometry(w, h, wallT), boxMat);
+    wallB.position.z = -d * 0.5 + wallT * 0.5;
+    const wallL = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d - wallT * 2), boxMat);
+    wallL.position.x = -w * 0.5 + wallT * 0.5;
+    const wallR = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d - wallT * 2), boxMat);
+    wallR.position.x = w * 0.5 - wallT * 0.5;
+    const innerPad = new THREE.Mesh(new THREE.PlaneGeometry(w - wallT * 2, d - wallT * 2), innerMat);
+    innerPad.rotation.x = -Math.PI / 2;
+    innerPad.position.y = -h * 0.5 + wallT + 0.002;
+    baseGroup.add(bottom, wallF, wallB, wallL, wallR, innerPad);
 
     const rColor = ribbons[Math.floor(rng() * ribbons.length)];
     const ribMat = new THREE.MeshStandardMaterial({
       color: rColor,
       roughness: 0.3,
       metalness: 0.35,
+      transparent: fadeIn,
+      opacity: fadeIn ? 0 : 1,
+    });
+    if (fadeIn) fadeMaterials.push(ribMat);
+
+    // Side ribbons on the base box (stopping at rim so top stays open)
+    const ribF = new THREE.Mesh(new THREE.BoxGeometry(0.032, h, 0.006), ribMat);
+    ribF.position.z = d * 0.5 + 0.003;
+    const ribB = ribF.clone();
+    ribB.position.z = -d * 0.5 - 0.003;
+    const ribL = new THREE.Mesh(new THREE.BoxGeometry(0.006, h, 0.032), ribMat);
+    ribL.position.x = -w * 0.5 - 0.003;
+    const ribR = ribL.clone();
+    ribR.position.x = w * 0.5 + 0.003;
+    baseGroup.add(ribF, ribB, ribL, ribR);
+
+    baseGroup.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = castShadow;
+        o.receiveShadow = castShadow;
+      }
+    });
+    gift.add(baseGroup);
+
+    // Separate Lid Group (cap + lid ribbons + bow)
+    const lidGroup = new THREE.Group();
+    const lidW = w + 0.022;
+    const lidD = d + 0.022;
+    lidGroup.position.set(0, h * 0.5 - lidH * 0.25, 0);
+
+    const lidCap = new THREE.Mesh(new THREE.BoxGeometry(lidW, lidH, lidD), boxMat);
+    const lidR1 = new THREE.Mesh(new THREE.BoxGeometry(lidW + 0.006, lidH + 0.006, 0.032), ribMat);
+    const lidR2 = new THREE.Mesh(new THREE.BoxGeometry(0.032, lidH + 0.006, lidD + 0.006), ribMat);
+    const bow = new THREE.Mesh(createBowGeometry(0.045), ribMat);
+    bow.position.y = lidH * 0.5 + 0.01;
+    bow.rotation.x = -Math.PI / 2;
+    lidGroup.add(lidCap, lidR1, lidR2, bow);
+    lidGroup.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = castShadow;
+        o.receiveShadow = castShadow;
+      }
+    });
+    gift.add(lidGroup);
+
+    // Tag all meshes so raycasting any part identifies this present
+    gift.userData.isPresent = true;
+    gift.userData.opened = false;
+    gift.userData.lid = lidGroup;
+    gift.userData.boxHeight = h;
+    gift.userData.lidHeight = lidH;
+    gift.userData.baseRadius = Math.max(w, d) * 0.65;
+    gift.traverse((o) => {
+      o.userData.presentGroup = gift;
     });
 
-    const r1 = new THREE.Mesh(new THREE.BoxGeometry(w + 0.008, h + 0.008, 0.032), ribMat);
-    const r2 = new THREE.Mesh(new THREE.BoxGeometry(0.032, h + 0.008, d + 0.008), ribMat);
-    gift.add(r1, r2);
-
-    const bow = new THREE.Mesh(createBowGeometry(0.045), ribMat);
-    bow.position.y = h * 0.5 + 0.01;
-    bow.rotation.x = -Math.PI / 2;
-    gift.add(bow);
-
+    gifts.push(gift);
     group.add(gift);
   }
+
+  group.userData.openPresent = (gift) => {
+    if (!gift || gift.userData.opened) return false;
+    gift.userData.opened = true;
+
+    const lid = gift.userData.lid;
+    const h = gift.userData.boxHeight;
+    const lidH = gift.userData.lidHeight;
+    const sideAng = Math.random() * Math.PI * 2;
+    const throwSpeed = 0.75 + Math.random() * 0.55;
+
+    activeLids.push({
+      lid,
+      floorY: -h * 0.5 + lidH * 0.5 - 0.02,
+      vx: Math.cos(sideAng) * throwSpeed,
+      vy: 2.35 + Math.random() * 0.55,
+      vz: Math.sin(sideAng) * throwSpeed,
+      vrx: (Math.random() - 0.5) * 7.5,
+      vrz: (Math.random() - 0.5) * 7.5,
+      settled: false,
+      bounced: false,
+    });
+
+    // Warm golden inner glow light inside the opened box
+    const innerLight = new THREE.PointLight('#ffd166', 2.4, 2.2, 2.0);
+    innerLight.position.set(0, h * 0.35, 0);
+    gift.add(innerLight);
+
+    // 1. Confetti Burst (56 colorful tumbling confetti pieces)
+    const confCount = 56;
+    const confGeo = new THREE.PlaneGeometry(0.03, 0.018);
+    const confMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+    });
+    const confInst = new THREE.InstancedMesh(confGeo, confMat, confCount);
+    const confItems = [];
+    const tmpCol = new THREE.Color();
+    for (let c = 0; c < confCount; c++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.35 + Math.random() * 1.15;
+      confItems.push({
+        x: (Math.random() - 0.5) * 0.1,
+        y: h * 0.45,
+        z: (Math.random() - 0.5) * 0.1,
+        vx: Math.cos(a) * sp,
+        vy: 1.9 + Math.random() * 1.9,
+        vz: Math.sin(a) * sp,
+        rx: Math.random() * Math.PI * 2,
+        ry: Math.random() * Math.PI * 2,
+        rz: Math.random() * Math.PI * 2,
+        vrx: (Math.random() - 0.5) * 12,
+        vry: (Math.random() - 0.5) * 12,
+        vrz: (Math.random() - 0.5) * 12,
+      });
+      tmpCol.set(confettiPalette[c % confettiPalette.length]);
+      confInst.setColorAt(c, tmpCol);
+    }
+    if (confInst.instanceColor) confInst.instanceColor.needsUpdate = true;
+    gift.add(confInst);
+
+    // 2. Glowing Light Particles Shower (40 additive sparks)
+    const sparkCount = 40;
+    const sparkPos = new Float32Array(sparkCount * 3);
+    const sparkVel = [];
+    for (let s = 0; s < sparkCount; s++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.25 + Math.random() * 0.95;
+      sparkPos[s * 3] = 0;
+      sparkPos[s * 3 + 1] = h * 0.45;
+      sparkPos[s * 3 + 2] = 0;
+      sparkVel.push({
+        vx: Math.cos(a) * sp,
+        vy: 1.6 + Math.random() * 1.8,
+        vz: Math.sin(a) * sp,
+      });
+    }
+    const sparkGeo = new THREE.BufferGeometry();
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+    const sparkMat = new THREE.PointsMaterial({
+      map: sparkTex,
+      color: new THREE.Color('#ffe599').multiplyScalar(1.6),
+      size: 0.085,
+      transparent: true,
+      opacity: 1.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sparkPts = new THREE.Points(sparkGeo, sparkMat);
+    sparkPts.frustumCulled = false;
+    gift.add(sparkPts);
+
+    activeBursts.push({
+      confInst,
+      confItems,
+      sparkGeo,
+      sparkMat,
+      sparkPos,
+      sparkVel,
+      floorY: -h * 0.5 - 0.01,
+      age: 0,
+      innerLight,
+    });
+
+    // Check if all presents are now opened
+    if (poofPhase === 'idle' && gifts.every((g) => g.userData.opened)) {
+      poofPhase = 'waiting';
+      poofTimer = 0;
+    }
+
+    return true;
+  };
+
+  const dummy = new THREE.Object3D();
+
+  // Per-ornament swing & unique piano note tracking
+  let nextNoteIdx = 0;
+  const instancedEntries = new Map();
+  const groupEntries = new Map();
+  const activeSwings = new Set();
+  const _pivotVec = new THREE.Vector3();
+  const _swingEuler = new THREE.Euler();
+
+  const registerInstanced = (meshes, idx, pos, rot, scale, pivotOffset = new THREE.Vector3(0, 0.098, 0)) => {
+    const pivotLocal = pivotOffset.clone();
+    const anchorWorld = pivotLocal.clone().multiplyScalar(scale).applyEuler(rot).add(pos);
+    const entry = {
+      kind: 'instanced',
+      meshes,
+      idx,
+      basePos: pos.clone(),
+      baseRot: rot.clone(),
+      baseScale: scale,
+      pivotLocal,
+      anchorWorld,
+      noteIdx: nextNoteIdx++,
+      t: 0,
+      amp: 0,
+    };
+    for (const m of meshes) {
+      let arr = instancedEntries.get(m);
+      if (!arr) {
+        arr = [];
+        instancedEntries.set(m, arr);
+      }
+      arr[idx] = entry;
+      m.userData.isOrnament = true;
+    }
+  };
+
+  const registerGroup = (obj, pivotOffset = new THREE.Vector3(0, 0.098, 0)) => {
+    const pivotLocal = pivotOffset.clone();
+    const scale = obj.scale.x;
+    const anchorWorld = pivotLocal.clone().multiplyScalar(scale).applyEuler(obj.rotation).add(obj.position);
+    const entry = {
+      kind: 'group',
+      obj,
+      basePos: obj.position.clone(),
+      baseRot: obj.rotation.clone(),
+      baseScale: scale,
+      pivotLocal,
+      anchorWorld,
+      noteIdx: nextNoteIdx++,
+      t: 0,
+      amp: 0,
+    };
+    groupEntries.set(obj, entry);
+    obj.traverse((o) => {
+      if (o.isMesh) {
+        o.userData.isOrnament = true;
+        o.userData.ornamentRoot = obj;
+      }
+    });
+  };
+  group.userData.gifts = gifts;
+  group.userData.update = (dt) => {
+    // Smooth fade-in when newly regenerated
+    if (fadeProgress < 1.0) {
+      fadeProgress = Math.min(1.0, fadeProgress + dt * 1.1);
+      for (const m of fadeMaterials) {
+        m.opacity = fadeProgress;
+        if (fadeProgress >= 1.0) {
+          m.transparent = false;
+          m.needsUpdate = true;
+        }
+      }
+    }
+
+    // All-opened poof into sparkles -> regenerate new seed
+    if (poofPhase === 'waiting') {
+      poofTimer += dt;
+      if (poofTimer >= 1.05) {
+        poofPhase = 'poofing';
+        poofTimer = 0;
+
+        // Hide all opened present boxes & lids as they poof into sparkles
+        for (const g of gifts) {
+          g.visible = false;
+        }
+
+        const perGift = 26;
+        const total = gifts.length * perGift;
+        poofPos = new Float32Array(total * 3);
+        const poofCol = new Float32Array(total * 3);
+        poofVel = [];
+        const pc = new THREE.Color();
+
+        gifts.forEach((g, gi) => {
+          for (let k = 0; k < perGift; k++) {
+            const idx = gi * perGift + k;
+            const a = Math.random() * Math.PI * 2;
+            const sp = 0.5 + Math.random() * 1.4;
+            poofPos[idx * 3] = g.position.x + (Math.random() - 0.5) * 0.16;
+            poofPos[idx * 3 + 1] = g.position.y + (Math.random() - 0.5) * 0.12;
+            poofPos[idx * 3 + 2] = g.position.z + (Math.random() - 0.5) * 0.16;
+            poofVel.push({
+              vx: Math.cos(a) * sp,
+              vy: 0.75 + Math.random() * 1.65,
+              vz: Math.sin(a) * sp,
+            });
+            pc.set(confettiPalette[(gi + k) % confettiPalette.length]).multiplyScalar(1.6);
+            poofCol[idx * 3] = pc.r;
+            poofCol[idx * 3 + 1] = pc.g;
+            poofCol[idx * 3 + 2] = pc.b;
+          }
+        });
+
+        poofGeo = new THREE.BufferGeometry();
+        poofGeo.setAttribute('position', new THREE.BufferAttribute(poofPos, 3));
+        poofGeo.setAttribute('color', new THREE.BufferAttribute(poofCol, 3));
+        poofMat = new THREE.PointsMaterial({
+          map: sparkTex,
+          size: 0.12,
+          vertexColors: true,
+          transparent: true,
+          opacity: 1.0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        });
+        const poofPts = new THREE.Points(poofGeo, poofMat);
+        poofPts.frustumCulled = false;
+        group.add(poofPts);
+      }
+    } else if (poofPhase === 'poofing') {
+      poofTimer += dt;
+      if (poofGeo && poofVel && poofPos) {
+        for (let i = 0; i < poofVel.length; i++) {
+          const v = poofVel[i];
+          v.vy -= 1.5 * dt;
+          poofPos[i * 3] += v.vx * dt;
+          poofPos[i * 3 + 1] = Math.max(0.04, poofPos[i * 3 + 1] + v.vy * dt);
+          poofPos[i * 3 + 2] += v.vz * dt;
+        }
+        poofGeo.attributes.position.needsUpdate = true;
+        poofMat.opacity = Math.max(0, 1 - poofTimer / 0.9);
+      }
+      if (poofTimer >= 0.95) {
+        poofPhase = 'done';
+        if (group.userData.onAllOpened) {
+          group.userData.onAllOpened();
+        }
+      }
+    }
+
+    // Animate flying/falling lids
+    for (const item of activeLids) {
+      if (item.settled) continue;
+      item.vy -= 8.2 * dt;
+      item.lid.position.x += item.vx * dt;
+      item.lid.position.y += item.vy * dt;
+      item.lid.position.z += item.vz * dt;
+      item.lid.rotation.x += item.vrx * dt;
+      item.lid.rotation.z += item.vrz * dt;
+
+      if (item.lid.position.y <= item.floorY) {
+        item.lid.position.y = item.floorY;
+        if (!item.bounced) {
+          item.bounced = true;
+          item.vy = 0.75;
+          item.vx *= 0.45;
+          item.vz *= 0.45;
+          item.vrx *= 0.35;
+          item.vrz *= 0.35;
+        } else {
+          item.settled = true;
+          item.lid.rotation.x = Math.round(item.lid.rotation.x / Math.PI) * Math.PI;
+          item.lid.rotation.z = Math.round(item.lid.rotation.z / Math.PI) * Math.PI;
+        }
+      }
+    }
+
+    // Animate confetti & glowing light particles
+    for (const b of activeBursts) {
+      b.age += dt;
+      if (b.innerLight) {
+        b.innerLight.intensity = 1.1 + Math.max(0, 1.8 * (1 - b.age / 1.8));
+      }
+
+      for (let i = 0; i < b.confItems.length; i++) {
+        const c = b.confItems[i];
+        if (c.y > b.floorY) {
+          c.vy -= 4.4 * dt;
+          c.vx *= 1 - 0.9 * dt;
+          c.vz *= 1 - 0.9 * dt;
+          c.x += c.vx * dt;
+          c.y += c.vy * dt;
+          c.z += c.vz * dt;
+          c.rx += c.vrx * dt;
+          c.ry += c.vry * dt;
+          c.rz += c.vrz * dt;
+          if (c.y <= b.floorY) c.y = b.floorY;
+        }
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(c.rx, c.ry, c.rz);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        b.confInst.setMatrixAt(i, dummy.matrix);
+      }
+      b.confInst.instanceMatrix.needsUpdate = true;
+
+      if (b.age < 3.5) {
+        for (let s = 0; s < b.sparkVel.length; s++) {
+          const v = b.sparkVel[s];
+          v.vy -= 2.8 * dt;
+          b.sparkPos[s * 3] += v.vx * dt;
+          b.sparkPos[s * 3 + 1] = Math.max(b.floorY, b.sparkPos[s * 3 + 1] + v.vy * dt);
+          b.sparkPos[s * 3 + 2] += v.vz * dt;
+        }
+        b.sparkGeo.attributes.position.needsUpdate = true;
+        b.sparkMat.opacity = Math.max(0, 1 - b.age / 3.2);
+      }
+    }
+  };
 
   return group;
 }

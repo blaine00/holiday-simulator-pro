@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Holiday Simulator Pro</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
   <script type="importmap">
     {
@@ -22,6 +25,11 @@
     Full screen mode — press <kbd>F</kbd> or <kbd>Esc</kbd> to show controls
   </div>
 
+  <!-- Unwrapped Gift Message -->
+  <div id="gift-unwrap-toast" class="gift-unwrap-toast" aria-live="polite" aria-atomic="true">
+    You unwrapped <span id="gift-unwrap-name" class="gift-unwrap-name"></span>
+  </div>
+
   <!-- Smooth Crossfade Overlay for Cinematic View -->
   <div id="crossfade-overlay" class="crossfade-overlay" aria-hidden="true"></div>
 
@@ -31,7 +39,7 @@
       <span class="brand-icon" aria-hidden="true">🎄</span>
       <div>
         <h1>Holiday Simulator Pro</h1>
-        <p class="subtitle">Version 0.9.2</p>
+        <p class="subtitle">Version 0.9.3</p>
       </div>
     </div>
     <div class="hud-actions">
@@ -128,6 +136,7 @@
         <button class="tab-btn active" data-tab="tree" role="tab" aria-selected="true">🎄 Tree</button>
         <button class="tab-btn" data-tab="village" role="tab" aria-selected="false">🏘️ Village</button>
         <button class="tab-btn" data-tab="background" role="tab" aria-selected="false">🏔️ Background</button>
+        <button class="tab-btn" data-tab="system" role="tab" aria-selected="false">⚙️ System</button>
       </div>
     <div class="panel-scroll">
       <div id="tab-tree" class="tab-content active">
@@ -241,6 +250,7 @@
               <option value="gold-tinsel">Gold Tinsel</option>
               <option value="silver-tinsel">Silver Tinsel</option>
               <option value="red-gold-beads">Red &amp; Gold Beads</option>
+              <option value="pearls">Pearls</option>
               <option value="popcorn-cranberry">Popcorn &amp; Cranberry</option>
             </select>
           </div>
@@ -286,6 +296,10 @@
               <label class="checkbox-pill">
                 <input type="checkbox" id="orn-portraits" />
                 <span>🖼️ Portrait</span>
+              </label>
+              <label class="checkbox-pill">
+                <input type="checkbox" id="orn-teardrops" />
+                <span>💧 Glass Teardrops</span>
               </label>
             </div>
           </div>
@@ -378,32 +392,6 @@
             <span class="range-val" id="room-light-val">Cozy Evening</span>
           </div>
           <input type="range" id="room-light" min="0" max="100" step="5" value="25" />
-        </div>
-      </section>
-
-      <!-- Detail & Performance Settings -->
-      <section class="control-section">
-        <h2>Detail &amp; Performance</h2>
-        <div class="segmented" id="detail-preset-selector">
-          <button class="seg-btn" data-detail="low">Low</button>
-          <button class="seg-btn" data-detail="medium">Medium</button>
-          <button class="seg-btn active" data-detail="high">High</button>
-          <button class="seg-btn" data-detail="ultra">Ultra</button>
-        </div>
-
-        <div class="perf-toggles">
-          <label class="checkbox-row">
-            <input type="checkbox" id="bloom-enabled" checked />
-            <span>Light Glow (Bloom)</span>
-          </label>
-          <label class="checkbox-row">
-            <input type="checkbox" id="shadows-enabled" checked />
-            <span>Cast Shadows</span>
-          </label>
-          <label class="checkbox-row">
-            <input type="checkbox" id="advanced-lighting-enabled" />
-            <span>Advanced Lighting</span>
-          </label>
         </div>
       </section>
       </div>
@@ -574,6 +562,7 @@
               <option value="mountain-vista">Mountain Vista</option>
               <option value="forest-escape">Forest Escape</option>
               <option value="cozy-room">Cozy Room</option>
+              <option value="cozy-room-2">Cozy Room 2</option>
               <option value="waffle-domicile">Waffle Domicile</option>
               <option value="gradient">Gradient</option>
             </select>
@@ -736,6 +725,35 @@
                 <option value="studio">🌑 Dark Studio</option>
               </select>
             </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- System Tab -->
+      <div id="tab-system" class="tab-content">
+        <!-- Detail & Performance Settings -->
+        <section class="control-section">
+          <h2>Detail &amp; Performance</h2>
+          <div class="segmented" id="detail-preset-selector">
+            <button class="seg-btn" data-detail="low">Low</button>
+            <button class="seg-btn" data-detail="medium">Medium</button>
+            <button class="seg-btn active" data-detail="high">High</button>
+            <button class="seg-btn" data-detail="ultra">Ultra</button>
+          </div>
+
+          <div class="perf-toggles">
+            <label class="checkbox-row">
+              <input type="checkbox" id="bloom-enabled" checked />
+              <span>Light Glow (Bloom)</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="shadows-enabled" checked />
+              <span>Cast Shadows</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="advanced-lighting-enabled" />
+              <span>Advanced Lighting</span>
+            </label>
           </div>
         </section>
       </div>

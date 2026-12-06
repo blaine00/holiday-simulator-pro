@@ -21,10 +21,12 @@ import {
   generateMountainVista,
   generateForestEscape,
   generateCozyLivingRoom,
+  generateCozyLivingRoom2,
   generateWaffleDomicile,
   generateGradientBackground,
 } from './backgroundGenerator.js';
 import { DEFAULTS } from './defaults.js';
+import { getRandomGiftName } from './gifts.js';
 
 // Application State (initialized from js/defaults.js)
 const state = {
@@ -284,6 +286,7 @@ function rebuildDecorations() {
     letters: state.ornLetters,
     cosmicOrbs: state.ornCosmic,
     portraits: state.ornPortraits,
+    teardrops: state.ornTeardrops,
     seed: state.seed,
     detail: state.detail,
     castShadow: state.shadowsEnabled,
@@ -299,7 +302,7 @@ function rebuildDecorations() {
   scene.add(currentGarland);
 }
 
-function rebuildSkirtAndPresents() {
+function rebuildSkirtAndPresents(fadeInPresents = false) {
   disposeObject(currentSkirt);
   currentSkirt = createTreeSkirt(state.skirtStyle);
   scene.add(currentSkirt);
@@ -310,7 +313,12 @@ function rebuildSkirtAndPresents() {
     currentPresents = generatePresents({
       seed: state.presentsSeed,
       castShadow: state.shadowsEnabled,
+      fadeIn: fadeInPresents,
     });
+    currentPresents.userData.onAllOpened = () => {
+      state.presentsSeed = Math.floor(Math.random() * 1000000);
+      rebuildSkirtAndPresents(true);
+    };
     scene.add(currentPresents);
   }
 }
@@ -443,6 +451,7 @@ function rebuildBackground() {
     state.backgroundType === 'mountain-vista' ||
     state.backgroundType === 'forest-escape' ||
     state.backgroundType === 'cozy-room' ||
+    state.backgroundType === 'cozy-room-2' ||
     state.backgroundType === 'waffle-domicile'
   ) {
     if (state.backgroundType === 'mountain-vista') {
@@ -481,6 +490,23 @@ function rebuildBackground() {
         showLamps: state.roomLamps,
         showTwoStory: state.roomTwoStory,
         showDog: state.roomDog,
+        showPlant: state.roomPlant,
+        outsideMountains: state.roomOutsideMountains,
+        outsideTrees: state.roomOutsideTrees,
+      });
+    } else if (state.backgroundType === 'cozy-room-2') {
+      currentBackground = generateCozyLivingRoom2({
+        seed: state.backgroundSeed,
+        distance: state.backgroundDistance,
+        timeOfDay: state.backgroundTimeOfDay,
+        weather: state.backgroundWeather,
+        detail: state.detail,
+        showFireplace: state.roomFireplace,
+        showFurniture: state.roomFurniture,
+        showBookshelves: state.roomBookshelves,
+        showWindow: state.roomWindow,
+        showLamps: state.roomLamps,
+        showTwoStory: state.roomTwoStory,
         showPlant: state.roomPlant,
         outsideMountains: state.roomOutsideMountains,
         outsideTrees: state.roomOutsideTrees,
@@ -602,6 +628,7 @@ function syncUIFromDefaults() {
   setChk('orn-letters', state.ornLetters);
   setChk('orn-cosmic', state.ornCosmic);
   setChk('orn-portraits', state.ornPortraits);
+  setChk('orn-teardrops', state.ornTeardrops);
   setChk('lights-enabled', state.lightsEnabled);
   setChk('presents-enabled', state.presentsEnabled);
   setChk('train-enabled', state.trainEnabled);
@@ -767,6 +794,10 @@ document.getElementById('orn-portraits').addEventListener('change', (e) => {
   state.ornPortraits = e.target.checked;
   rebuildDecorations();
 });
+document.getElementById('orn-teardrops').addEventListener('change', (e) => {
+  state.ornTeardrops = e.target.checked;
+  rebuildDecorations();
+});
 
 // Lights
 const lightsEnabledEl = document.getElementById('lights-enabled');
@@ -878,6 +909,7 @@ document.getElementById('panel-tabs').addEventListener('click', (e) => {
   document.getElementById('tab-tree').classList.toggle('active', tab === 'tree');
   document.getElementById('tab-village').classList.toggle('active', tab === 'village');
   document.getElementById('tab-background').classList.toggle('active', tab === 'background');
+  document.getElementById('tab-system').classList.toggle('active', tab === 'system');
 });
 
 // View Panel & Cinematic Crossfade System
@@ -1266,8 +1298,10 @@ function updateBackgroundOptionsUI(bgType) {
     bgType === 'mountain-vista' ||
     bgType === 'forest-escape' ||
     bgType === 'cozy-room' ||
+    bgType === 'cozy-room-2' ||
     bgType === 'waffle-domicile';
-  const isBuilding = bgType === 'cozy-room' || bgType === 'waffle-domicile';
+  const isBuilding =
+    bgType === 'cozy-room' || bgType === 'cozy-room-2' || bgType === 'waffle-domicile';
   const bgEnvOptionsEl = document.getElementById('bg-env-options');
   const bgEnvTitleEl = document.getElementById('bg-env-title');
   const bgDistLabelEl = document.getElementById('bg-distance-label');
@@ -1286,13 +1320,17 @@ function updateBackgroundOptionsUI(bgType) {
   if (bgForestElementsEl) bgForestElementsEl.style.display = bgType === 'forest-escape' ? 'block' : 'none';
   const sunbeamsPill = document.getElementById('bg-forest-sunbeams-pill');
   if (sunbeamsPill) sunbeamsPill.style.display = state.forestStyle === 'deep' ? 'inline-flex' : 'none';
-  if (bgRoomElementsEl) bgRoomElementsEl.style.display = bgType === 'cozy-room' ? 'block' : 'none';
+  if (bgRoomElementsEl) {
+    bgRoomElementsEl.style.display =
+      bgType === 'cozy-room' || bgType === 'cozy-room-2' ? 'block' : 'none';
+  }
   if (bgOutsideOptionsEl) bgOutsideOptionsEl.style.display = isBuilding ? 'block' : 'none';
   if (bgGradientOptionsEl) bgGradientOptionsEl.style.display = bgType === 'gradient' ? 'block' : 'none';
   if (bgDistLabelEl) bgDistLabelEl.textContent = isBuilding ? 'Room Size' : 'Background Distance';
   if (bgEnvTitleEl) {
     if (bgType === 'forest-escape') bgEnvTitleEl.textContent = 'Forest Escape';
     else if (bgType === 'cozy-room') bgEnvTitleEl.textContent = 'Cozy Living Room';
+    else if (bgType === 'cozy-room-2') bgEnvTitleEl.textContent = 'Cozy Room 2';
     else if (bgType === 'waffle-domicile') bgEnvTitleEl.textContent = 'Waffle Domicile';
     else bgEnvTitleEl.textContent = 'Mountain Vista';
   }
@@ -1460,15 +1498,16 @@ function animate() {
     currentLights.update(elapsed, state.lightEffect, state.lightGlow / 100);
   }
 
-  if (currentTopper) {
-    currentTopper.rotation.y = Math.sin(elapsed * 0.6) * 0.15;
-    if (currentTopper.userData.update) {
-      currentTopper.userData.update(elapsed, dt);
-    }
+  if (currentTopper && currentTopper.userData.update) {
+    currentTopper.userData.update(elapsed, dt);
   }
 
   if (currentOrnaments && currentOrnaments.userData.update) {
     currentOrnaments.userData.update(elapsed, dt);
+  }
+
+  if (currentPresents && currentPresents.userData.update) {
+    currentPresents.userData.update(dt);
   }
 
   if (currentTrain) {
@@ -1609,6 +1648,7 @@ function animate() {
     state.backgroundType === 'mountain-vista' ||
     state.backgroundType === 'forest-escape' ||
     state.backgroundType === 'cozy-room' ||
+    state.backgroundType === 'cozy-room-2' ||
     state.backgroundType === 'waffle-domicile';
   const showSnow = isEnvBg
     ? Boolean(currentBackground && currentBackground.extraSnow)
@@ -1631,5 +1671,149 @@ function animate() {
     renderer.render(scene, camera);
   }
 }
+
+// Interactive Present & Ornament Clicking (Raycasting + Piano Synth)
+const presentRaycaster = new THREE.Raycaster();
+const presentPointer = new THREE.Vector2();
+let pointerDownScreen = { x: 0, y: 0 };
+let pianoCtx = null;
+
+function playPianoNote(noteIdx) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!pianoCtx) pianoCtx = new AudioCtx();
+    if (pianoCtx.state === 'suspended') pianoCtx.resume();
+
+    const now = pianoCtx.currentTime;
+    // 36 distinct piano keys spanning C3 (MIDI 48) to B5 (MIDI 83)
+    const midi = 48 + (noteIdx % 36);
+    const freq = 440 * Math.pow(2, (midi - 69) / 12);
+
+    const masterGain = pianoCtx.createGain();
+    masterGain.gain.setValueAtTime(0.0001, now);
+    masterGain.gain.linearRampToValueAtTime(0.24, now + 0.008);
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.45);
+
+    const filter = pianoCtx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(4200, now);
+    filter.frequency.exponentialRampToValueAtTime(850, now + 0.45);
+
+    filter.connect(masterGain);
+    masterGain.connect(pianoCtx.destination);
+
+    const partials = [
+      { mult: 1.0, type: 'triangle', gain: 0.65 },
+      { mult: 2.0, type: 'sine', gain: 0.28 },
+      { mult: 3.0, type: 'sine', gain: 0.14 },
+      { mult: 4.0, type: 'sine', gain: 0.06 },
+    ];
+    for (const p of partials) {
+      const osc = pianoCtx.createOscillator();
+      const g = pianoCtx.createGain();
+      osc.type = p.type;
+      osc.frequency.setValueAtTime(freq * p.mult, now);
+      g.gain.setValueAtTime(p.gain, now);
+      osc.connect(g);
+      g.connect(filter);
+      osc.start(now);
+      osc.stop(now + 1.5);
+    }
+  } catch (_) {}
+}
+
+function pickPresentAt(clientX, clientY) {
+  if (!currentPresents || !state.presentsEnabled) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  presentPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  presentPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  camera.updateMatrixWorld();
+  presentRaycaster.far = Infinity;
+  presentRaycaster.setFromCamera(presentPointer, camera);
+  const hits = presentRaycaster.intersectObject(currentPresents, true);
+  for (const h of hits) {
+    const gift = h.object.userData && h.object.userData.presentGroup;
+    if (gift && !gift.userData.opened) return gift;
+  }
+  return null;
+}
+
+function pickOrnamentAt(clientX, clientY) {
+  if (!currentOrnaments) return null;
+  const rect = renderer.domElement.getBoundingClientRect();
+  presentPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  presentPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  camera.updateMatrixWorld();
+  presentRaycaster.far = Infinity;
+  presentRaycaster.setFromCamera(presentPointer, camera);
+  const hits = presentRaycaster.intersectObject(currentOrnaments, true);
+  const camXZLen = Math.hypot(camera.position.x, camera.position.z) || 1;
+  const camDirX = camera.position.x / camXZLen;
+  const camDirZ = camera.position.z / camXZLen;
+
+  for (const h of hits) {
+    if (!h.object || !h.object.userData || !h.object.userData.isOrnament) continue;
+    // Ignore ornaments on the far back side of the tree relative to the camera
+    const ornXZLen = Math.hypot(h.point.x, h.point.z);
+    if (ornXZLen > 0.15) {
+      const dot = (h.point.x / ornXZLen) * camDirX + (h.point.z / ornXZLen) * camDirZ;
+      if (dot < -0.25) continue;
+    }
+    return h;
+  }
+  return null;
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  pointerDownScreen = { x: e.clientX, y: e.clientY };
+});
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const hovered = pickPresentAt(e.clientX, e.clientY) || pickOrnamentAt(e.clientX, e.clientY);
+  renderer.domElement.style.cursor = hovered ? 'pointer' : '';
+});
+
+function playPresentCollectSound() {
+  const sfx = new Audio('sounds/grand_collect.wav');
+  sfx.volume = 0.7;
+  sfx.play().catch(() => {});
+}
+
+let giftToastTimer = null;
+const giftToastEl = document.getElementById('gift-unwrap-toast');
+const giftToastNameEl = document.getElementById('gift-unwrap-name');
+
+function showUnwrappedGiftMessage() {
+  if (!giftToastEl || !giftToastNameEl) return;
+  giftToastNameEl.textContent = getRandomGiftName();
+  giftToastEl.classList.remove('active');
+  void giftToastEl.offsetWidth;
+  giftToastEl.classList.add('active');
+  clearTimeout(giftToastTimer);
+  giftToastTimer = setTimeout(() => {
+    giftToastEl.classList.remove('active');
+  }, 3650);
+}
+
+renderer.domElement.addEventListener('pointerup', (e) => {
+  const dist = Math.hypot(e.clientX - pointerDownScreen.x, e.clientY - pointerDownScreen.y);
+  if (dist > 6) return;
+  const gift = pickPresentAt(e.clientX, e.clientY);
+  if (gift && currentPresents && currentPresents.userData.openPresent) {
+    if (currentPresents.userData.openPresent(gift)) {
+      playPresentCollectSound();
+      showUnwrappedGiftMessage();
+    }
+    return;
+  }
+  const ornHit = pickOrnamentAt(e.clientX, e.clientY);
+  if (ornHit && currentOrnaments && currentOrnaments.userData.tapOrnament) {
+    const noteIdx = currentOrnaments.userData.tapOrnament(ornHit.object, ornHit.instanceId);
+    if (noteIdx !== null && noteIdx !== undefined) {
+      playPianoNote(noteIdx);
+    }
+  }
+});
 
 animate();

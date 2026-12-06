@@ -350,3 +350,94 @@ export function createTreeFire({ treeMetadata, detail = 'high', extinguished = f
     },
   };
 }
+
+
+/**
+ * Creates a realistic fireplace fire using the same volumetric FBM flame-tongue
+ * shaders and rising embers as the tree fire effect.
+ */
+export function createFireplaceFire({ detail = 'high', width = 1.05, height = 1.0 } = {}) {
+  const group = new THREE.Group();
+  group.name = 'FireplaceFire';
+
+  const cfg = FIRE_DETAIL_CONFIG[detail] || FIRE_DETAIL_CONFIG.high;
+  const flameMaterials = [];
+  const plumeCount = 5;
+
+  for (let i = 0; i < plumeCount; i++) {
+    const t = i / (plumeCount - 1) - 0.5;
+    const plumeH = height * (0.72 + (1 - Math.abs(t) * 1.4) * 0.28);
+    const plumeW = plumeH * 0.62;
+
+    const planeGeo = new THREE.PlaneGeometry(plumeW, plumeH, 4, 8);
+    planeGeo.translate(0, plumeH * 0.42, 0);
+
+    const mat = createFlameTongueMaterial(cfg.octaves, i * 17.3 + 5.1, 2.2 + (i % 3) * 0.35);
+    flameMaterials.push(mat);
+
+    const anchor = new THREE.Group();
+    anchor.position.set(t * width * 0.72, 0, (i % 2 === 0 ? 1 : -1) * 0.05);
+    anchor.rotation.y = i * 0.65;
+
+    const p1 = new THREE.Mesh(planeGeo, mat);
+    const p2 = new THREE.Mesh(planeGeo, mat);
+    p2.rotation.y = Math.PI * 0.5;
+    anchor.add(p1, p2);
+    group.add(anchor);
+  }
+
+  // Rising glowing embers inside the firebox
+  const emberCount = 28;
+  const emberPos = new Float32Array(emberCount * 3);
+  const emberMeta = [];
+  for (let i = 0; i < emberCount; i++) {
+    const x = (Math.random() - 0.5) * width * 0.75;
+    const y = Math.random() * height * 0.9;
+    const z = (Math.random() - 0.5) * 0.16;
+    emberMeta.push({ x, y, z, vy: 0.55 + Math.random() * 0.65, phase: Math.random() * Math.PI * 2 });
+  }
+  const emberGeo = new THREE.BufferGeometry();
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  const spriteTex = createSoftParticleTexture();
+  const emberMat = new THREE.PointsMaterial({
+    map: spriteTex,
+    color: new THREE.Color('#ffaa33').multiplyScalar(1.5),
+    size: 0.065,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const emberPoints = new THREE.Points(emberGeo, emberMat);
+  emberPoints.frustumCulled = false;
+  group.add(emberPoints);
+
+  return {
+    group,
+    update(elapsed, dt) {
+      for (const m of flameMaterials) {
+        m.uniforms.uTime.value = elapsed;
+      }
+      for (let i = 0; i < emberCount; i++) {
+        const e = emberMeta[i];
+        e.y += e.vy * dt;
+        if (e.y > height * 1.15) {
+          e.y = 0.05;
+          e.x = (Math.random() - 0.5) * width * 0.75;
+        }
+        emberPos[i * 3] = e.x + Math.sin(elapsed * 5.0 + e.phase) * 0.04;
+        emberPos[i * 3 + 1] = e.y;
+        emberPos[i * 3 + 2] = e.z + Math.cos(elapsed * 4.5 + e.phase) * 0.03;
+      }
+      emberGeo.attributes.position.needsUpdate = true;
+    },
+    dispose() {
+      spriteTex.dispose();
+      group.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) o.material.dispose();
+      });
+    },
+  };
+}
