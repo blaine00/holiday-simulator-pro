@@ -4696,8 +4696,10 @@ generatePictureArtwork: function(width, height, type, pal) {
 };
 
 
+if (typeof window !== 'undefined') {
+    window.RetroTileEngine = RetroTileEngine;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = RetroTileEngine;
 }
-
-export { RetroTileEngine };

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRNG } from './treeGenerator.js';
-import { RetroTileEngine } from './tilegenengine.js?v=2';
+const RetroTileEngine = globalThis.RetroTileEngine;
 
 // ---------- Procedural Canvas Textures ----------
 
@@ -1499,6 +1499,35 @@ export function generatePresents({ seed = 1337, castShadow = true, fadeIn = fals
 
   const count = 9 + Math.floor(rng() * 5);
   const angleOffset = rng() * Math.PI * 2;
+  // Pre-allocated PointLight pool (constant light count -> zero shader recompile on click)
+  const MAX_INNER_LIGHTS = 3;
+  const innerLightPool = [];
+  for (let l = 0; l < MAX_INNER_LIGHTS; l++) {
+    const pt = new THREE.PointLight('#ffd166', 0, 2.2, 2.0);
+    group.add(pt);
+    innerLightPool.push(pt);
+  }
+  let nextLightIdx = 0;
+
+  // Shared confetti & spark geometries/materials pre-created at generation time
+  const confCount = 56;
+  const sharedConfGeo = new THREE.PlaneGeometry(0.03, 0.018);
+  const sharedConfMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+  });
+  const sparkCount = 40;
+  const sharedSparkMat = new THREE.PointsMaterial({
+    map: sparkTex,
+    color: new THREE.Color('#ffe599').multiplyScalar(1.6),
+    size: 0.085,
+    transparent: true,
+    opacity: 1.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+
   for (let i = 0; i < count; i++) {
     const angle = angleOffset + (i / count) * Math.PI * 2 + (rng() - 0.5) * 0.35;
     const dist = 0.8 + rng() * 0.68;
@@ -1607,6 +1636,32 @@ export function generatePresents({ seed = 1337, castShadow = true, fadeIn = fals
       o.userData.presentGroup = gift;
     });
 
+    // Pre-allocate confetti InstancedMesh & spark Points (count=0 / drawRange=0 until opened)
+    const confInst = new THREE.InstancedMesh(sharedConfGeo, sharedConfMat, confCount);
+    const tmpCol = new THREE.Color();
+    for (let c = 0; c < confCount; c++) {
+      tmpCol.set(confettiPalette[c % confettiPalette.length]);
+      confInst.setColorAt(c, tmpCol);
+    }
+    if (confInst.instanceColor) confInst.instanceColor.needsUpdate = true;
+    confInst.count = 0;
+    confInst.frustumCulled = false;
+    gift.add(confInst);
+
+    const sparkPos = new Float32Array(sparkCount * 3);
+    const sparkGeo = new THREE.BufferGeometry();
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+    sparkGeo.setDrawRange(0, 0);
+    const sparkMat = sharedSparkMat.clone();
+    const sparkPts = new THREE.Points(sparkGeo, sparkMat);
+    sparkPts.frustumCulled = false;
+    gift.add(sparkPts);
+
+    gift.userData.confInst = confInst;
+    gift.userData.sparkPos = sparkPos;
+    gift.userData.sparkGeo = sparkGeo;
+    gift.userData.sparkMat = sparkMat;
+
     gifts.push(gift);
     group.add(gift);
   }
@@ -1633,21 +1688,15 @@ export function generatePresents({ seed = 1337, castShadow = true, fadeIn = fals
       bounced: false,
     });
 
-    // Warm golden inner glow light inside the opened box
-    const innerLight = new THREE.PointLight('#ffd166', 2.4, 2.2, 2.0);
-    innerLight.position.set(0, h * 0.35, 0);
-    gift.add(innerLight);
+    // Reuse pooled PointLight (avoids dynamic light count change & shader recompile)
+    const innerLight = innerLightPool[nextLightIdx];
+    nextLightIdx = (nextLightIdx + 1) % innerLightPool.length;
+    innerLight.position.set(gift.position.x, gift.position.y + h * 0.35, gift.position.z);
+    innerLight.intensity = 2.4;
 
     // 1. Confetti Burst (56 colorful tumbling confetti pieces)
-    const confCount = 56;
-    const confGeo = new THREE.PlaneGeometry(0.03, 0.018);
-    const confMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      side: THREE.DoubleSide,
-    });
-    const confInst = new THREE.InstancedMesh(confGeo, confMat, confCount);
+    const confInst = gift.userData.confInst;
     const confItems = [];
-    const tmpCol = new THREE.Color();
     for (let c = 0; c < confCount; c++) {
       const a = Math.random() * Math.PI * 2;
       const sp = 0.35 + Math.random() * 1.15;
@@ -1665,15 +1714,13 @@ export function generatePresents({ seed = 1337, castShadow = true, fadeIn = fals
         vry: (Math.random() - 0.5) * 12,
         vrz: (Math.random() - 0.5) * 12,
       });
-      tmpCol.set(confettiPalette[c % confettiPalette.length]);
-      confInst.setColorAt(c, tmpCol);
     }
-    if (confInst.instanceColor) confInst.instanceColor.needsUpdate = true;
-    gift.add(confInst);
+    confInst.count = confCount;
 
     // 2. Glowing Light Particles Shower (40 additive sparks)
-    const sparkCount = 40;
-    const sparkPos = new Float32Array(sparkCount * 3);
+    const sparkPos = gift.userData.sparkPos;
+    const sparkGeo = gift.userData.sparkGeo;
+    const sparkMat = gift.userData.sparkMat;
     const sparkVel = [];
     for (let s = 0; s < sparkCount; s++) {
       const a = Math.random() * Math.PI * 2;
@@ -1687,21 +1734,9 @@ export function generatePresents({ seed = 1337, castShadow = true, fadeIn = fals
         vz: Math.sin(a) * sp,
       });
     }
-    const sparkGeo = new THREE.BufferGeometry();
-    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
-    const sparkMat = new THREE.PointsMaterial({
-      map: sparkTex,
-      color: new THREE.Color('#ffe599').multiplyScalar(1.6),
-      size: 0.085,
-      transparent: true,
-      opacity: 1.0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    const sparkPts = new THREE.Points(sparkGeo, sparkMat);
-    sparkPts.frustumCulled = false;
-    gift.add(sparkPts);
+    sparkGeo.attributes.position.needsUpdate = true;
+    sparkGeo.setDrawRange(0, sparkCount);
+    sparkMat.opacity = 1.0;
 
     activeBursts.push({
       confInst,

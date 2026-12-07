@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createRNG } from './treeGenerator.js';
-import { RetroTileEngine } from './tilegenengine.js?v=2';
+const RetroTileEngine = globalThis.RetroTileEngine;
 import { createFireplaceFire } from './fireEffect.js';
 
 export const GRADIENT_PRESETS = {

@@ -1774,9 +1774,19 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   renderer.domElement.style.cursor = hovered ? 'pointer' : '';
 });
 
+const presentAudioPool = Array.from({ length: 3 }, () => {
+  const a = new Audio('sounds/grand_collect.wav');
+  a.preload = 'auto';
+  a.volume = 0.7;
+  a.load();
+  return a;
+});
+let nextPresentAudioIdx = 0;
+
 function playPresentCollectSound() {
-  const sfx = new Audio('sounds/grand_collect.wav');
-  sfx.volume = 0.7;
+  const sfx = presentAudioPool[nextPresentAudioIdx];
+  nextPresentAudioIdx = (nextPresentAudioIdx + 1) % presentAudioPool.length;
+  sfx.currentTime = 0;
   sfx.play().catch(() => {});
 }
 
@@ -1815,5 +1825,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     }
   }
 });
+
+// Pre-compile scene shaders upfront so interactions (like opening presents) never stutter
+renderer.compile(scene, camera);
 
 animate();
