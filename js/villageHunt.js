@@ -1025,23 +1025,23 @@ function addRoofAndTrim(parent, w, d, H, roofColor, trimColor, style) {
   const snowMat = sharedMat({ color: '#eef4ff', roughness: 0.82 });
   const trimMat = sharedMat({ color: trimColor, roughness: 0.65 });
 
-  // Flat ceiling inside
+  // Flat ceiling tucked cleanly inside the exterior walls (no poking through exterior faces)
   const ceil = new THREE.Mesh(
-    new THREE.BoxGeometry(w + 0.1, 0.14, d + 0.1),
+    new THREE.BoxGeometry(w - 0.08, 0.12, d - 0.08),
     sharedMat({ color: '#ede7dd', roughness: 0.9 })
   );
-  ceil.position.y = H + 0.05;
+  ceil.position.y = H + 0.02;
   parent.add(ceil);
 
   if (style === 'flat-shop') {
-    // Taller parapet fascia so shop signs sit cleanly above the awning with zero clipping
-    parent.add(makeBox(rw, 1.05, rd, roofMat, 0, H + 0.56, 0, true));
-    parent.add(makeBox(rw + 0.16, 0.14, rd + 0.16, trimMat, 0, H + 1.12, 0));
-    parent.add(makeBox(rw - 0.3, 0.12, rd - 0.3, snowMat, 0, H + 1.2, 0));
+    // Taller parapet fascia stacked cleanly with zero coplanar overlap
+    parent.add(makeBox(rw, 1.05, rd, roofMat, 0, H + 0.605, 0, true));
+    parent.add(makeBox(rw + 0.16, 0.14, rd + 0.16, trimMat, 0, H + 1.20, 0));
+    parent.add(makeBox(rw - 0.3, 0.12, rd - 0.3, snowMat, 0, H + 1.33, 0));
     return;
   }
 
-  // Pitched gable roof
+  // Pitched gable roof (raised slightly above wall tops to prevent z-fighting)
   const peakH = style === 'chalet' ? 3.05 : style === 'victorian' ? 2.55 : 2.15;
   const shape = new THREE.Shape();
   shape.moveTo(-rw / 2, 0);
@@ -1051,17 +1051,19 @@ function addRoofAndTrim(parent, w, d, H, roofColor, trimColor, style) {
   const geo = new THREE.ExtrudeGeometry(shape, { depth: rd, bevelEnabled: false });
   geo.translate(0, 0, -rd / 2);
   const roofMesh = new THREE.Mesh(geo, roofMat);
-  roofMesh.position.y = H + 0.08;
+  roofMesh.position.y = H + 0.10;
   roofMesh.castShadow = true;
   roofMesh.receiveShadow = true;
   parent.add(roofMesh);
 
-  // Snow blanket on both slopes
-  const slopeLen = Math.hypot(rw / 2, peakH) + 0.08;
+  // Snow blanket lifted slightly off the slope normals and inset from gable ends
+  const slopeLen = Math.hypot(rw / 2, peakH) + 0.06;
   const slopeAng = Math.atan2(peakH, rw / 2);
-  const leftSnow = makeBox(slopeLen, 0.1, rd + 0.04, snowMat, -rw / 4, H + 0.14 + peakH / 2, 0);
+  const normX = Math.sin(slopeAng) * 0.065;
+  const normY = Math.cos(slopeAng) * 0.065;
+  const leftSnow = makeBox(slopeLen, 0.1, rd + 0.08, snowMat, -rw / 4 - normX, H + 0.10 + peakH / 2 + normY, 0);
   leftSnow.rotation.z = slopeAng;
-  const rightSnow = makeBox(slopeLen, 0.1, rd + 0.04, snowMat, rw / 4, H + 0.14 + peakH / 2, 0);
+  const rightSnow = makeBox(slopeLen, 0.1, rd + 0.08, snowMat, rw / 4 + normX, H + 0.10 + peakH / 2 + normY, 0);
   rightSnow.rotation.z = -slopeAng;
   parent.add(leftSnow, rightSnow);
 
@@ -1095,9 +1097,9 @@ function createBuildingShell(def, x, z, rotY, isShop, rng, wallH = 3.25) {
   const floorMat = sharedMat({ color: def.floor, roughness: 0.72 });
   const trimMat = sharedMat({ color: def.trim, roughness: 0.6 });
 
-  // Foundation floor & front entry step
-  bGroup.add(makeBox(w, 0.16, d, floorMat, 0, 0.0, 0, false, true));
-  bGroup.add(makeBox(2.2, 0.08, 1.0, sharedMat({ color: '#64748b', roughness: 0.9 }), 0, 0.02, halfD + 0.5));
+  // Foundation floor inset slightly so its sides are never coplanar with exterior walls
+  bGroup.add(makeBox(w - 0.06, 0.16, d - 0.06, floorMat, 0, 0.0, 0, false, true));
+  bGroup.add(makeBox(2.2, 0.08, 1.0, sharedMat({ color: '#64748b', roughness: 0.9 }), 0, 0.02, halfD + 0.52));
 
   // Exterior walls with front doorway at x=0 (width 1.3m, height 2.35m)
   const doorW = 1.32;
@@ -1213,24 +1215,26 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     bGroup.add(makeBox(3.1, 0.18, 1.2, pMat, 0, 2.66, halfD + 0.52));
   }
 
-  // Interior Partition Walls (Ground Floor): Front Living Room | Back-Left Kitchen/Dining | Back-Right Bedroom
+  // Interior Partition Walls (Ground Floor): stop cleanly BELOW the 2F slab on 2-story houses so tops never z-fight
   const partZ = -0.35;
   const archW = 2.0;
   const pSideW = (w - archW) / 2;
-  addLocalWall(bGroup, colliders, pSideW, floorH, 0.16, inMat, -(archW / 2 + pSideW / 2), floorH / 2 + 0.08, partZ, false, 'down');
+  const downPartH = isTwoStory ? floorH - 0.14 : floorH;
+  const downPartY = downPartH / 2 + 0.08;
+  addLocalWall(bGroup, colliders, pSideW - 0.04, downPartH, 0.16, inMat, -(archW / 2 + pSideW / 2) + 0.02, downPartY, partZ, false, 'down');
   if (isTwoStory) {
     // Leave a wide open stairwell on the right side (x > halfW - 2.05) so the stairs never hit a wall
     const stairOpenW = 2.05;
     const rightWallW = Math.max(0.8, pSideW - stairOpenW);
-    addLocalWall(bGroup, colliders, rightWallW, floorH, 0.16, inMat, archW / 2 + rightWallW / 2, floorH / 2 + 0.08, partZ, false, 'down');
+    addLocalWall(bGroup, colliders, rightWallW, downPartH, 0.16, inMat, archW / 2 + rightWallW / 2, downPartY, partZ, false, 'down');
   } else {
-    addLocalWall(bGroup, colliders, pSideW, floorH, 0.16, inMat, archW / 2 + pSideW / 2, floorH / 2 + 0.08, partZ, false, 'down');
+    addLocalWall(bGroup, colliders, pSideW - 0.04, downPartH, 0.16, inMat, archW / 2 + pSideW / 2 - 0.02, downPartY, partZ, false, 'down');
   }
-  bGroup.add(makeBox(archW, 0.8, 0.16, inMat, 0, floorH - 0.32, partZ));
+  bGroup.add(makeBox(archW, Math.max(0.4, downPartH - 2.45), 0.16, inMat, 0, 2.53 + Math.max(0.4, downPartH - 2.45) / 2, partZ));
 
   // Divider between Kitchen (left) and Bedroom (right), leaving a 2.0m gap behind the archway
   const divLen = (halfD - 2.35) > 0.5 ? halfD - 2.35 : 2.2;
-  addLocalWall(bGroup, colliders, 0.16, floorH, divLen, inMat, 0, floorH / 2 + 0.08, -halfD + WT + divLen / 2, false, 'down');
+  addLocalWall(bGroup, colliders, 0.16, downPartH, divLen, inMat, 0, downPartY, -halfD + WT + divLen / 2 + 0.02, false, 'down');
 
   // ----- LIVING ROOM (Front Half) -----
   // On 2-story houses, keep fireplace on the LEFT wall so the right-side stairs stay completely unobstructed!
@@ -1371,14 +1375,14 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     const stairW = 1.32;
     const stepCount = 12;
 
-    // Solid wooden stairs rising from z = +1.65 (y = 0.08) to z = -1.95 (y = upperFloorY)
-    const stepD = Math.abs(stairEndZ - stairStartZ) / stepCount + 0.04;
+    // Solid wooden stairs rising cleanly to the edge of the back landing (no coplanar top step overlap)
+    const stepD = Math.abs(stairEndZ - stairStartZ) / stepCount - 0.01;
     for (let s = 0; s < stepCount; s++) {
       const frac = (s + 0.5) / stepCount;
       const sz = stairStartZ + (stairEndZ - stairStartZ) * frac;
-      const sy = 0.08 + (upperFloorY - 0.08) * frac;
-      const treadH = sy - 0.08;
-      bGroup.add(makeBox(stairW, Math.max(0.14, treadH), stepD, woodMat, stairX, 0.08 + Math.max(0.14, treadH) / 2, sz));
+      const sy = 0.08 + (upperFloorY - 0.08) * ((s + 1) / (stepCount + 1));
+      const treadH = Math.max(0.14, sy - 0.08);
+      bGroup.add(makeBox(stairW, treadH, stepD, woodMat, stairX, 0.08 + treadH / 2, sz));
     }
     stairZones.push({
       minX: stairX - 0.72,
@@ -1391,32 +1395,40 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
       endY: upperFloorY,
     });
 
-    // Main upstairs floor slab (leaving stairwell opening on right side x > halfW - 1.9, z in [-2.0, 1.7])
-    const mainSlabW = w - 2.0;
-    const slabZStart = upperStyle === 'loft' ? -halfD : -halfD;
-    const slabZEnd = upperStyle === 'loft' ? 0.35 : halfD;
-    const slabLen = slabZEnd - slabZStart;
-    bGroup.add(makeBox(mainSlabW, 0.14, slabLen, slabMat, -1.0, upperFloorY - 0.07, (slabZStart + slabZEnd) / 2));
-    // Back landing behind top of stairs
-    const backLen = halfD + stairEndZ;
-    bGroup.add(makeBox(2.2, 0.14, backLen, slabMat, stairX, upperFloorY - 0.07, -halfD + backLen / 2));
+    // Non-overlapping upstairs floor slabs tucked inside exterior wall thickness (ZERO z-fighting!)
+    const splitX = halfW - 2.05;
+    const leftEdge = -halfW + WT + 0.02;
+    const rightEdge = halfW - WT - 0.02;
+    const backEdge = -halfD + WT + 0.02;
+    const frontEdge = upperStyle === 'loft' ? 0.35 : halfD - WT - 0.02;
+    const mainSlabW = splitX - leftEdge;
+    const slabLen = frontEdge - backEdge;
+    bGroup.add(makeBox(mainSlabW, 0.14, slabLen, slabMat, leftEdge + mainSlabW / 2, upperFloorY - 0.07, backEdge + slabLen / 2));
+
+    // Back landing cleanly abutting splitX on the left and rightEdge on the right (no overlap!)
+    const landingW = rightEdge - splitX;
+    const landingLen = stairEndZ - backEdge;
+    if (landingW > 0.1 && landingLen > 0.1) {
+      bGroup.add(makeBox(landingW, 0.14, landingLen, slabMat, splitX + landingW / 2, upperFloorY - 0.07, backEdge + landingLen / 2));
+    }
 
     if (upperStyle === 'loft') {
-      // Open loft railing overlooking the living room
-      const railZ = slabZEnd - 0.08;
-      bGroup.add(makeBox(mainSlabW, 0.08, 0.08, railMat, -1.0, upperFloorY + 0.92, railZ));
-      addLocalWall(bGroup, colliders, mainSlabW, 0.9, 0.12, railMat, -1.0, upperFloorY + 0.45, railZ, false, 'up');
+      // Open loft railing overlooking the living room (cap bar cleanly on top of lower rail wall)
+      const railZ = frontEdge - 0.08;
+      addLocalWall(bGroup, colliders, mainSlabW, 0.84, 0.12, railMat, leftEdge + mainSlabW / 2, upperFloorY + 0.42, railZ, false, 'up');
+      bGroup.add(makeBox(mainSlabW, 0.08, 0.18, railMat, leftEdge + mainSlabW / 2, upperFloorY + 0.88, railZ));
       // Cozy loft rug, armchair & lamp
-      bGroup.add(makeBox(3.6, 0.025, 2.4, sharedMat({ color: '#1e3a5f', roughness: 0.95 }), -2.2, upperFloorY + 0.015, -1.9));
+      bGroup.add(makeBox(3.6, 0.025, 2.4, sharedMat({ color: '#1e3a5f', roughness: 0.95 }), -2.2, upperFloorY + 0.02, -1.9));
       bGroup.add(makeBox(1.1, 0.72, 1.0, sharedMat({ color: '#7c2d12', roughness: 0.85 }), -2.2, upperFloorY + 0.36, -2.6));
       addPendantLight(bGroup, { x: -2.2, z: -1.8 }, totalH);
       orbSpots.push({ x: -2.5, z: -1.6, y: upperFloorY + 1.15 });
     } else {
-      // Upper Hallway + 2 Additional Bedrooms
+      // Upper Hallway + 2 Additional Bedrooms (inset inside exterior wall faces)
       const hallZ = -0.35;
-      addLocalWall(bGroup, colliders, mainSlabW - 2.0, floorH - 0.15, 0.16, inMat, -2.0, upperFloorY + (floorH - 0.15) / 2, hallZ, false, 'up');
+      addLocalWall(bGroup, colliders, mainSlabW - 2.0, floorH - 0.25, 0.16, inMat, leftEdge + (mainSlabW - 2.0) / 2, upperFloorY + (floorH - 0.25) / 2, hallZ, false, 'up');
       // Two bedroom dividers on left & center
-      addLocalWall(bGroup, colliders, 0.16, floorH - 0.15, halfD - 1.8, inMat, -0.5, upperFloorY + (floorH - 0.15) / 2, -halfD + (halfD - 1.8) / 2, false, 'up');
+      const uDivLen = halfD - 1.9;
+      addLocalWall(bGroup, colliders, 0.16, floorH - 0.25, uDivLen, inMat, -0.5, upperFloorY + (floorH - 0.25) / 2, backEdge + uDivLen / 2, false, 'up');
       // Extra Bedroom 1 (Front-left upstairs)
       const ub1X = -halfW + 2.2;
       const ub1Z = 2.4;
@@ -1664,6 +1676,7 @@ let fireplaceUpdaters = [];
 let enemies = [];
 let snowballPickups = [];
 let projectiles = [];
+let explosions = [];
 let activePortal = null;
 let stageBannerTimer = null;
 
@@ -1924,6 +1937,106 @@ function throwSnowball() {
   });
 }
 
+function spawnEnemyExplosion(enemy) {
+  const parts = [];
+  const clonedMats = [];
+  const worldPos = new THREE.Vector3();
+  const worldQuat = new THREE.Quaternion();
+  const worldScale = new THREE.Vector3();
+
+  enemy.group.updateMatrixWorld(true);
+  enemy.group.traverse((child) => {
+    if (!child.isMesh || !child.geometry) return;
+    child.getWorldPosition(worldPos);
+    child.getWorldQuaternion(worldQuat);
+    child.getWorldScale(worldScale);
+
+    const mat = child.material.clone();
+    mat.transparent = true;
+    mat.opacity = 1.0;
+    clonedMats.push(mat);
+
+    const piece = new THREE.Mesh(child.geometry, mat);
+    piece.position.copy(worldPos);
+    piece.quaternion.copy(worldQuat);
+    piece.scale.copy(worldScale);
+    villageGroup.add(piece);
+
+    const outX = worldPos.x - enemy.x;
+    const outZ = worldPos.z - enemy.z;
+    const ang = Math.atan2(outZ, outX) + (Math.random() - 0.5) * 1.4;
+    const speed = 2.0 + Math.random() * 3.8;
+
+    parts.push({
+      mesh: piece,
+      vx: Math.cos(ang) * speed,
+      vy: 3.0 + Math.random() * 4.2,
+      vz: Math.sin(ang) * speed,
+      vrx: (Math.random() - 0.5) * 9.0,
+      vry: (Math.random() - 0.5) * 9.0,
+      vrz: (Math.random() - 0.5) * 9.0,
+      floorY: Math.max(0.08, (worldScale.y * 0.16)),
+    });
+  });
+
+  // Light particles burst (glowing orange/gold for robots, frosty cyan/white for snowmen)
+  const sparkCount = 48;
+  const sparkPos = new Float32Array(sparkCount * 3);
+  const sparkCol = new Float32Array(sparkCount * 3);
+  const sparkVel = [];
+  const palette = enemy.kind === 'robot'
+    ? ['#fde047', '#fb923c', '#ef4444', '#ffffff']
+    : ['#e0f2fe', '#38bdf8', '#a5f3fc', '#ffffff'];
+  const tmpC = new THREE.Color();
+
+  for (let i = 0; i < sparkCount; i++) {
+    sparkPos[i * 3] = enemy.x + (Math.random() - 0.5) * 0.4;
+    sparkPos[i * 3 + 1] = enemy.hitHeight + (Math.random() - 0.5) * 0.5;
+    sparkPos[i * 3 + 2] = enemy.z + (Math.random() - 0.5) * 0.4;
+    tmpC.set(palette[i % palette.length]).multiplyScalar(1.8);
+    sparkCol[i * 3] = tmpC.r;
+    sparkCol[i * 3 + 1] = tmpC.g;
+    sparkCol[i * 3 + 2] = tmpC.b;
+
+    const a = Math.random() * Math.PI * 2;
+    const sp = 1.4 + Math.random() * 4.6;
+    sparkVel.push({
+      vx: Math.cos(a) * sp,
+      vy: 1.8 + Math.random() * 4.8,
+      vz: Math.sin(a) * sp,
+    });
+  }
+
+  const sparkGeo = new THREE.BufferGeometry();
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+  sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
+  const sparkMat = new THREE.PointsMaterial({
+    map: getOrbParticleTex(),
+    size: 0.28,
+    vertexColors: true,
+    transparent: true,
+    opacity: 1.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const sparkPts = new THREE.Points(sparkGeo, sparkMat);
+  sparkPts.frustumCulled = false;
+  villageGroup.add(sparkPts);
+
+  explosions.push({
+    parts,
+    clonedMats,
+    sparkPts,
+    sparkGeo,
+    sparkMat,
+    sparkPos,
+    sparkVel,
+    age: 0,
+    duration: 5.0,
+  });
+}
+
 function damagePlayer() {
   if (isGameOver || invincibilityTimer > 0) return;
   lives = Math.max(0, lives - 1);
@@ -1958,6 +2071,7 @@ function buildVillage(seed) {
   enemies = [];
   snowballPickups = [];
   projectiles = [];
+  explosions = [];
   activePortal = null;
   nearbyDoor = null;
 
@@ -2778,6 +2892,7 @@ function animate() {
           if (e.hp <= 0) {
             e.alive = false;
             e.group.visible = false;
+            spawnEnemyExplosion(e);
           }
           remove = true;
           break;
@@ -2787,6 +2902,65 @@ function animate() {
     if (remove) {
       villageGroup.remove(p.mesh);
       projectiles.splice(i, 1);
+    }
+  }
+
+  // Update enemy explosions (bouncing fading body parts over 5s + light particle burst)
+  for (let i = explosions.length - 1; i >= 0; i--) {
+    const ex = explosions[i];
+    ex.age += dt;
+    const fade = Math.max(0, 1 - ex.age / ex.duration);
+
+    for (const part of ex.parts) {
+      part.vy -= 11.5 * dt;
+      part.mesh.position.x += part.vx * dt;
+      part.mesh.position.y += part.vy * dt;
+      part.mesh.position.z += part.vz * dt;
+      part.mesh.rotation.x += part.vrx * dt;
+      part.mesh.rotation.y += part.vry * dt;
+      part.mesh.rotation.z += part.vrz * dt;
+
+      if (part.mesh.position.y <= part.floorY) {
+        part.mesh.position.y = part.floorY;
+        part.vy = Math.abs(part.vy) * 0.42;
+        if (part.vy < 0.35) part.vy = 0;
+        part.vx *= 0.72;
+        part.vz *= 0.72;
+        part.vrx *= 0.68;
+        part.vry *= 0.68;
+        part.vrz *= 0.68;
+      }
+    }
+    for (const m of ex.clonedMats) {
+      m.opacity = fade;
+    }
+
+    // Light particles burst & settle
+    for (let s = 0; s < ex.sparkVel.length; s++) {
+      const v = ex.sparkVel[s];
+      v.vy -= 5.2 * dt;
+      ex.sparkPos[s * 3] += v.vx * dt;
+      const ny = ex.sparkPos[s * 3 + 1] + v.vy * dt;
+      if (ny <= 0.08) {
+        ex.sparkPos[s * 3 + 1] = 0.08;
+        v.vy = Math.abs(v.vy) * 0.35;
+        v.vx *= 0.78;
+        v.vz *= 0.78;
+      } else {
+        ex.sparkPos[s * 3 + 1] = ny;
+      }
+      ex.sparkPos[s * 3 + 2] += v.vz * dt;
+    }
+    ex.sparkGeo.attributes.position.needsUpdate = true;
+    ex.sparkMat.opacity = Math.max(0, 1 - ex.age / 2.6);
+
+    if (ex.age >= ex.duration) {
+      for (const part of ex.parts) villageGroup.remove(part.mesh);
+      for (const m of ex.clonedMats) m.dispose();
+      villageGroup.remove(ex.sparkPts);
+      ex.sparkGeo.dispose();
+      ex.sparkMat.dispose();
+      explosions.splice(i, 1);
     }
   }
 
