@@ -51,6 +51,7 @@ const bgLabelEl = document.getElementById('vh-bg-label');
 const orbCountEl = document.getElementById('vh-orb-count');
 const orbTotalEl = document.getElementById('vh-orb-total');
 const ammoCountEl = document.getElementById('vh-ammo-count');
+const powerupsEl = document.getElementById('vh-powerups');
 const heartsEl = document.getElementById('vh-hearts');
 const stageLabelEl = document.getElementById('vh-stage-label');
 const todLabelEl = document.getElementById('vh-tod-label');
@@ -1090,6 +1091,113 @@ const HOUSE_STYLES = [
   { label: 'Victorian Manor', ext: '#4e675d', trim: '#fef3c7', roof: '#2f2936', floor: '#5b3924', wallIn: '#e8e2ea', style: 'victorian', w: 12.6, d: 10.4 },
 ];
 
+function createWallpaperTexture(rng) {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+
+  // Soft randomized wallpaper base + harmonious accent color
+  const palettes = [
+    ['#efe5d8', '#c8b498'], // Cream & taupe
+    ['#dce6df', '#8aa99a'], // Sage mist & muted green
+    ['#dde4ef', '#8da4c4'], // Dusty blue & slate
+    ['#f0dde2', '#c797a6'], // Blush rose & mauve
+    ['#f3e8cf', '#d4b375'], // Buttercream & gold
+    ['#e6e0ee', '#a997c2'], // Soft lavender & plum
+    ['#e7dfd6', '#9b6b5c'], // Warm linen & terracotta
+    ['#d7e5e4', '#6d9b99'], // Pale teal & seafoam
+  ];
+  const [base, accent] = palettes[Math.floor(rng() * palettes.length)];
+  const pattern = Math.floor(rng() * 6);
+
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = accent;
+  ctx.strokeStyle = accent;
+
+  if (pattern === 0) {
+    // Classic vertical stripes
+    for (let x = 0; x < 128; x += 32) {
+      ctx.globalAlpha = 0.45;
+      ctx.fillRect(x, 0, 12, 128);
+      ctx.globalAlpha = 0.25;
+      ctx.fillRect(x + 18, 0, 3, 128);
+    }
+  } else if (pattern === 1) {
+    // Staggered polka dots
+    ctx.globalAlpha = 0.45;
+    for (let y = 16; y < 128; y += 32) {
+      const ox = ((y - 16) / 32) % 2 === 0 ? 16 : 0;
+      for (let x = ox; x < 128; x += 32) {
+        ctx.beginPath();
+        ctx.arc(x, y, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (pattern === 2) {
+    // Diamond trellis / lattice
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = 3;
+    for (let i = -128; i < 256; i += 32) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + 128, 128);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(i + 128, 0);
+      ctx.lineTo(i, 128);
+      ctx.stroke();
+    }
+  } else if (pattern === 3) {
+    // Horizontal chevron / zigzag
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = 4;
+    for (let y = 16; y < 128; y += 32) {
+      ctx.beginPath();
+      for (let x = 0; x <= 128; x += 16) {
+        const py = y + ((x / 16) % 2 === 0 ? -8 : 8);
+        if (x === 0) ctx.moveTo(x, py);
+        else ctx.lineTo(x, py);
+      }
+      ctx.stroke();
+    }
+  } else if (pattern === 4) {
+    // Soft plaid / tartan
+    ctx.globalAlpha = 0.28;
+    for (let i = 0; i < 128; i += 64) {
+      ctx.fillRect(i, 0, 20, 128);
+      ctx.fillRect(0, i, 128, 20);
+      ctx.fillRect(i + 36, 0, 6, 128);
+      ctx.fillRect(0, i + 36, 128, 6);
+    }
+  } else {
+    // Repeating diamond-rosette / snowflake motif
+    ctx.globalAlpha = 0.45;
+    for (let y = 32; y < 128; y += 64) {
+      for (let x = 32; x < 128; x += 64) {
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.arc(x + Math.cos(a) * 9, y + Math.sin(a) * 9, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 2);
+  return tex;
+}
+
 function createBuildingShell(def, x, z, rotY, isShop, rng, wallH = 3.25) {
   const bGroup = new THREE.Group();
   bGroup.position.set(x, 0, z);
@@ -1103,7 +1211,13 @@ function createBuildingShell(def, x, z, rotY, isShop, rng, wallH = 3.25) {
   const colliders = [];
 
   const extMat = sharedMat({ color: def.ext, roughness: 0.85 });
-  const inMat = sharedMat({ color: def.wallIn, roughness: 0.88, side: THREE.DoubleSide });
+  const inMat = isShop
+    ? sharedMat({ color: def.wallIn, roughness: 0.88, side: THREE.DoubleSide })
+    : new THREE.MeshStandardMaterial({
+        map: createWallpaperTexture(rng),
+        roughness: 0.9,
+        side: THREE.DoubleSide,
+      });
   const floorMat = sharedMat({ color: def.floor, roughness: 0.72 });
   const trimMat = sharedMat({ color: def.trim, roughness: 0.6 });
 
@@ -1680,7 +1794,10 @@ let lives = 4;
 let invincibilityTimer = 0;
 let isGameOver = false;
 let snowballAmmo = 0;
+let activePowerups = { tripleShot: false, powerShot: false };
 let totalOrbsCollectedRun = 0;
+let fountainUpdater = null;
+let plazaCollisionRadius = 1.35;
 let currentTod = 'night';
 let currentWeather = 'snowing';
 let fireplaceUpdaters = [];
@@ -1703,6 +1820,342 @@ function updateHeartsUI() {
 
 function updateAmmoUI() {
   if (ammoCountEl) ammoCountEl.textContent = String(snowballAmmo);
+}
+
+function updatePowerupsUI() {
+  if (!powerupsEl) return;
+  const badges = [];
+  if (activePowerups.tripleShot) {
+    badges.push('<span class="vh-powerup-badge">🔱 Triple Shot</span>');
+  }
+  if (activePowerups.powerShot) {
+    badges.push('<span class="vh-powerup-badge power">⚡ Power Shot 2×</span>');
+  }
+  powerupsEl.innerHTML = badges.join('');
+}
+
+// ---------- Stage 03 Water Fountain (inspired by brick plaza fountain photo) ----------
+let _cachedBrickTex = null;
+function getFountainBrickTexture() {
+  if (_cachedBrickTex) return _cachedBrickTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#3f3532';
+  ctx.fillRect(0, 0, c.width, c.height);
+  const brickColors = ['#6e352c', '#5c2d26', '#7d3e32', '#522923', '#844638'];
+  const bh = 16;
+  const bw = 32;
+  for (let row = 0; row < c.height / bh; row++) {
+    const offset = (row % 2) * (bw / 2);
+    for (let col = -1; col < c.width / bw + 1; col++) {
+      ctx.fillStyle = brickColors[(row * 7 + col * 3 + 100) % brickColors.length];
+      ctx.fillRect(col * bw + offset + 2, row * bh + 2, bw - 3, bh - 3);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 1.5);
+  tex.userData.shared = true;
+  _cachedBrickTex = tex;
+  return tex;
+}
+
+function createStage03Fountain() {
+  const fGroup = new THREE.Group();
+  const brickTex = getFountainBrickTexture();
+
+  // Circular brick patio apron around the fountain
+  const patioTex = brickTex.clone();
+  patioTex.needsUpdate = true;
+  patioTex.repeat.set(7, 7);
+  const patio = new THREE.Mesh(
+    new THREE.CylinderGeometry(5.6, 5.75, 0.05, 44),
+    new THREE.MeshStandardMaterial({ map: patioTex, roughness: 0.9 })
+  );
+  patio.position.y = 0.04;
+  patio.receiveShadow = true;
+  fGroup.add(patio);
+
+  // Curved brick basin wall (hollow via LatheGeometry)
+  const basinPts = [
+    new THREE.Vector2(3.05, 0.05),
+    new THREE.Vector2(3.48, 0.05),
+    new THREE.Vector2(3.48, 0.62),
+    new THREE.Vector2(3.05, 0.62),
+    new THREE.Vector2(3.05, 0.08),
+    new THREE.Vector2(0.0, 0.08),
+  ];
+  const basinGeo = new THREE.LatheGeometry(basinPts, 48);
+  const basinWall = new THREE.Mesh(
+    basinGeo,
+    new THREE.MeshStandardMaterial({ map: brickTex, roughness: 0.88 })
+  );
+  basinWall.castShadow = true;
+  basinWall.receiveShadow = true;
+  fGroup.add(basinWall);
+
+  // Smooth light-gray stone coping rim on top of the brick wall
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(3.26, 0.24, 12, 48),
+    sharedMat({ color: '#cbd5e1', roughness: 0.65 })
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.scale.set(1, 1, 0.42);
+  rim.position.y = 0.66;
+  fGroup.add(rim);
+
+  // Clear teal-blue water pool with subtle underwater glow
+  const waterMat = new THREE.MeshStandardMaterial({
+    color: '#1b6d7c',
+    emissive: '#0e7490',
+    emissiveIntensity: 0.55,
+    roughness: 0.14,
+    metalness: 0.55,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const waterPool = new THREE.Mesh(new THREE.CircleGeometry(3.08, 44), waterMat);
+  waterPool.rotation.x = -Math.PI / 2;
+  waterPool.position.y = 0.54;
+  fGroup.add(waterPool);
+
+  // Underwater central white-cyan glow ring
+  const glowRing = new THREE.Mesh(
+    new THREE.CircleGeometry(1.15, 28),
+    new THREE.MeshBasicMaterial({ color: '#cffafe', transparent: true, opacity: 0.42 })
+  );
+  glowRing.rotation.x = -Math.PI / 2;
+  glowRing.position.y = 0.555;
+  fGroup.add(glowRing);
+
+  // Central metal nozzle hub
+  const nozzle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.34, 0.45, 12),
+    sharedMat({ color: '#475569', metalness: 0.8, roughness: 0.3 })
+  );
+  nozzle.position.y = 0.48;
+  fGroup.add(nozzle);
+
+  // 12 parabolic water jet arcs curving inward from the outer rim
+  const jetCount = 12;
+  const jetArcs = [];
+  const jetMat = new THREE.MeshBasicMaterial({
+    color: '#e0f7ff',
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+  });
+  for (let i = 0; i < jetCount; i++) {
+    const a = (i / jetCount) * Math.PI * 2;
+    const p0 = new THREE.Vector3(Math.cos(a) * 2.9, 0.62, Math.sin(a) * 2.9);
+    const p1 = new THREE.Vector3(Math.cos(a) * 2.05, 2.05, Math.sin(a) * 2.05);
+    const p2 = new THREE.Vector3(Math.cos(a) * 0.9, 0.56, Math.sin(a) * 0.9);
+    const curve = new THREE.QuadraticBezierCurve3(p0, p1, p2);
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.028, 6, false), jetMat);
+    fGroup.add(tube);
+    jetArcs.push(curve);
+  }
+
+  // Animated droplets: tall central vertical plume (180) + traveling arc droplets (144)
+  const plumeCount = 180;
+  const arcDropCount = jetCount * 12;
+  const totalDrops = plumeCount + arcDropCount;
+  const dPos = new Float32Array(totalDrops * 3);
+  const plumeMeta = [];
+  for (let i = 0; i < plumeCount; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const rad = Math.random() * 0.16;
+    plumeMeta.push({
+      x0: Math.cos(a) * rad,
+      z0: Math.sin(a) * rad,
+      vx: Math.cos(a) * (0.08 + Math.random() * 0.32),
+      vz: Math.sin(a) * (0.08 + Math.random() * 0.32),
+      vy: 6.2 + Math.random() * 2.8,
+      age: Math.random() * 1.4,
+      life: 1.05 + Math.random() * 0.45,
+    });
+  }
+  const arcMeta = [];
+  for (let j = 0; j < jetCount; j++) {
+    for (let k = 0; k < 12; k++) {
+      arcMeta.push({
+        jetIdx: j,
+        t: (k / 12) + Math.random() * 0.06,
+        speed: 0.78 + Math.random() * 0.18,
+      });
+    }
+  }
+  const dGeo = new THREE.BufferGeometry();
+  dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+  const dMat = new THREE.PointsMaterial({
+    map: getOrbParticleTex(),
+    color: '#e0f7ff',
+    size: 0.18,
+    transparent: true,
+    opacity: 0.88,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const drops = new THREE.Points(dGeo, dMat);
+  drops.frustumCulled = false;
+  fGroup.add(drops);
+
+  const _arcPt = new THREE.Vector3();
+  return {
+    group: fGroup,
+    update(elapsed, dt) {
+      waterMat.emissiveIntensity = 0.48 + Math.sin(elapsed * 2.6) * 0.12;
+      for (let i = 0; i < plumeCount; i++) {
+        const m = plumeMeta[i];
+        m.age += dt;
+        if (m.age >= m.life) m.age = 0;
+        const t = m.age;
+        dPos[i * 3] = m.x0 + m.vx * t;
+        dPos[i * 3 + 1] = Math.max(0.55, 0.62 + m.vy * t - 4.9 * t * t);
+        dPos[i * 3 + 2] = m.z0 + m.vz * t;
+      }
+      for (let i = 0; i < arcDropCount; i++) {
+        const m = arcMeta[i];
+        m.t = (m.t + m.speed * dt) % 1;
+        jetArcs[m.jetIdx].getPoint(m.t, _arcPt);
+        const idx = (plumeCount + i) * 3;
+        dPos[idx] = _arcPt.x;
+        dPos[idx + 1] = _arcPt.y;
+        dPos[idx + 2] = _arcPt.z;
+      }
+      dGeo.attributes.position.needsUpdate = true;
+    },
+  };
+}
+
+// ---------- Powerup Card Textures (Triple Shot & Power Shot) ----------
+let _tripleCardTex = null;
+let _powerCardTex = null;
+function getPowerupCardTex(kind) {
+  if (kind === 'triple-shot' && _tripleCardTex) return _tripleCardTex;
+  if (kind === 'power-shot' && _powerCardTex) return _powerCardTex;
+
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 320;
+  const ctx = c.getContext('2d');
+
+  const grad = ctx.createLinearGradient(0, 0, 256, 320);
+  if (kind === 'triple-shot') {
+    grad.addColorStop(0, '#0c4a6e');
+    grad.addColorStop(1, '#1e1b4b');
+  } else {
+    grad.addColorStop(0, '#78350f');
+    grad.addColorStop(1, '#451a03');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 320);
+
+  ctx.strokeStyle = kind === 'triple-shot' ? '#7dd3fc' : '#fde047';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(10, 10, 236, 300);
+
+  if (kind === 'triple-shot') {
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+    ctx.lineWidth = 7;
+    const drawTrail = (x1, y1, x2, y2) => {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    };
+    drawTrail(128, 225, 128, 92);
+    drawTrail(128, 225, 62, 118);
+    drawTrail(128, 225, 194, 118);
+
+    const drawBall = (bx, by, r) => {
+      const bg = ctx.createRadialGradient(bx - 5, by - 5, 2, bx, by, r);
+      bg.addColorStop(0, '#ffffff');
+      bg.addColorStop(0.7, '#bae6fd');
+      bg.addColorStop(1, '#38bdf8');
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawBall(128, 86, 26);
+    drawBall(62, 118, 24);
+    drawBall(194, 118, 24);
+
+    ctx.fillStyle = '#e0f2fe';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('TRIPLE SHOT', 128, 276);
+  } else {
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 8;
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(42 + i * 16, 215 + i * 6);
+      ctx.lineTo(138, 128);
+      ctx.stroke();
+    }
+    const bg = ctx.createRadialGradient(132, 120, 6, 140, 128, 52);
+    bg.addColorStop(0, '#ffffff');
+    bg.addColorStop(0.55, '#fef08a');
+    bg.addColorStop(1, '#f59e0b');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(140, 128, 48, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = 'bold 30px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('POWER SHOT', 128, 252);
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('2× DAMAGE', 128, 286);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.shared = true;
+  if (kind === 'triple-shot') _tripleCardTex = tex;
+  else _powerCardTex = tex;
+  return tex;
+}
+
+const _cardGeo = new THREE.BoxGeometry(0.46, 0.58, 0.03);
+_cardGeo.userData.shared = true;
+
+function spawnEnemyDrop(x, z) {
+  const roll = Math.random();
+  if (roll < 0.42) {
+    spawnSnowballPickup(x, 0.9, z, Math.random, 1);
+    return;
+  }
+  const kind = roll < 0.72 ? 'triple-shot' : 'power-shot';
+  const mat = new THREE.MeshStandardMaterial({
+    map: getPowerupCardTex(kind),
+    emissive: kind === 'triple-shot' ? '#38bdf8' : '#f59e0b',
+    emissiveIntensity: 0.42,
+    roughness: 0.25,
+    metalness: 0.2,
+  });
+  const card = new THREE.Mesh(_cardGeo, mat);
+  card.position.set(x, 1.05, z);
+  villageGroup.add(card);
+  snowballPickups.push({
+    mesh: card,
+    x,
+    baseY: 1.05,
+    z,
+    phase: Math.random() * Math.PI * 2,
+    value: 0,
+    powerup: kind,
+    orbits: null,
+    collected: false,
+  });
 }
 
 function showStageBanner(n) {
@@ -1989,28 +2442,53 @@ function getStageConfig(stage, rng) {
   };
 }
 
+const _powerSnowballMat = new THREE.MeshStandardMaterial({
+  color: '#fef9c3',
+  emissive: '#f59e0b',
+  emissiveIntensity: 2.0,
+  roughness: 0.15,
+});
+_powerSnowballMat.userData.shared = true;
+
 function throwSnowball() {
   if (isGameOver || snowballAmmo <= 0) return;
+  // Triple Shot still only consumes 1 snowball!
   snowballAmmo--;
   updateAmmoUI();
   playGameSfx('throw');
 
-  const dir = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation).normalize();
-  const m = new THREE.Mesh(_snowballGeo, _snowballPickupMat);
-  m.scale.setScalar(0.85);
-  m.position.set(
-    camera.position.x + dir.x * 0.6,
-    camera.position.y + dir.y * 0.6 - 0.08,
-    camera.position.z + dir.z * 0.6
-  );
-  villageGroup.add(m);
-  projectiles.push({
-    mesh: m,
-    vx: dir.x * 22,
-    vy: dir.y * 22 + 2.2,
-    vz: dir.z * 22,
-    life: 2.2,
-  });
+  const isPower = activePowerups.powerShot;
+  const speed = isPower ? 36 : 22;
+  const gravity = isPower ? 5.0 : 9.5;
+  const life = isPower ? 3.2 : 2.2;
+  const damage = isPower ? 2 : 1;
+  const scale = isPower ? 1.15 : 0.85;
+  const mat = isPower ? _powerSnowballMat : _snowballPickupMat;
+
+  const spreadDeg = activePowerups.tripleShot ? [-22, 0, 22] : [0];
+  const baseDir = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation).normalize();
+  const upAxis = new THREE.Vector3(0, 1, 0);
+
+  for (const deg of spreadDeg) {
+    const dir = baseDir.clone().applyAxisAngle(upAxis, THREE.MathUtils.degToRad(deg));
+    const m = new THREE.Mesh(_snowballGeo, mat);
+    m.scale.setScalar(scale);
+    m.position.set(
+      camera.position.x + dir.x * 0.6,
+      camera.position.y + dir.y * 0.6 - 0.08,
+      camera.position.z + dir.z * 0.6
+    );
+    villageGroup.add(m);
+    projectiles.push({
+      mesh: m,
+      vx: dir.x * speed,
+      vy: dir.y * speed + (isPower ? 1.4 : 2.2),
+      vz: dir.z * speed,
+      gravity,
+      damage,
+      life,
+    });
+  }
 }
 
 function spawnEnemyExplosion(enemy) {
@@ -2111,6 +2589,9 @@ function spawnEnemyExplosion(enemy) {
     age: 0,
     duration: 5.0,
   });
+
+  // Randomly drop a single snowball, Triple Shot powerup card, or Power Shot powerup card
+  spawnEnemyDrop(enemy.x, enemy.z);
 }
 
 function damagePlayer() {
@@ -2149,6 +2630,12 @@ function buildVillage(seed) {
   projectiles = [];
   explosions = [];
   activePortal = null;
+  fountainUpdater = null;
+  plazaCollisionRadius = stageNum === 3 ? 3.65 : 1.35;
+  // Powerups only last until the stage is completed
+  activePowerups.tripleShot = false;
+  activePowerups.powerShot = false;
+  updatePowerupsUI();
   nearbyDoor = null;
 
   const rng = createRNG(seed);
@@ -2188,15 +2675,20 @@ function buildVillage(seed) {
     villageGroup.add(makeBox(0.16, 0.01, 2.6, stripeMat, 0, 0.036, z));
   }
 
-  // Central Town Square roundabout feature (small stone planter + festive lamp sculpture)
-  const plaza = new THREE.Mesh(
-    new THREE.CylinderGeometry(3.2, 3.4, 0.14, 24),
-    sharedMat({ color: '#cbd5e1', roughness: 0.8 })
-  );
-  plaza.position.set(0, 0.07, 0);
-  villageGroup.add(plaza);
+  // Central Town Square centerpiece: Stage 03 gets the grand animated water fountain!
+  if (stageNum === 3) {
+    fountainUpdater = createStage03Fountain();
+    villageGroup.add(fountainUpdater.group);
+  } else {
+    const plaza = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.2, 3.4, 0.14, 24),
+      sharedMat({ color: '#cbd5e1', roughness: 0.8 })
+    );
+    plaza.position.set(0, 0.07, 0);
+    villageGroup.add(plaza);
 
-  queueTree(villageGroup, 0, 0.14, 0, createRNG(Math.floor(rng() * 1e9)), 'low', 1.95, 70);
+    queueTree(villageGroup, 0, 0.14, 0, createRNG(Math.floor(rng() * 1e9)), 'low', 1.95, 70);
+  }
 
   // Shuffle house styles per seed for fresh neighborhoods every time
   const lots = [
@@ -2428,7 +2920,7 @@ function worldToLocal(b, wx, wz) {
 
 function isEnemyBlocked(nx, nz) {
   if (Math.abs(nx) > 54 || Math.abs(nz) > 46) return true;
-  if (Math.hypot(nx, nz) < 1.55) return true;
+  if (Math.hypot(nx, nz) < plazaCollisionRadius + 0.2) return true;
   for (const b of buildings) {
     const dx = nx - b.x;
     const dz = nz - b.z;
@@ -2467,8 +2959,8 @@ function getFloorHeightAt(wx, wz, currentFootY) {
 
 function isBlocked(nx, nz) {
   if (Math.abs(nx) > 54 || Math.abs(nz) > 46) return true;
-  // Plaza center tree
-  if (Math.hypot(nx, nz) < 1.35) return true;
+  // Plaza center tree or Stage 03 fountain
+  if (Math.hypot(nx, nz) < plazaCollisionRadius) return true;
 
   const isUpstairs = (playerPos.y - 1.65) > 2.0;
 
@@ -2928,6 +3420,11 @@ function animate() {
     bgUpdater.update(elapsed, dt);
   }
 
+  // Animate Stage 03 water fountain jets & droplets
+  if (fountainUpdater && fountainUpdater.update) {
+    fountainUpdater.update(elapsed, dt);
+  }
+
   // Animate & collect floating Cosmic Orbs
   for (const orb of orbs) {
     if (orb.collected) continue;
@@ -2973,10 +3470,13 @@ function animate() {
     }
   }
 
-  // Animate & collect glowing Snowball pickups (single + 5-snowball atom clusters)
+  // Animate & collect glowing Snowball & Powerup Card pickups
   for (const sp of snowballPickups) {
     if (sp.collected) continue;
     sp.mesh.position.y = sp.baseY + Math.sin(elapsed * 2.8 + sp.phase) * 0.1;
+    if (sp.powerup) {
+      sp.mesh.rotation.y = elapsed * 1.4 + sp.phase;
+    }
     if (sp.orbits) {
       for (const orb of sp.orbits) {
         const a = elapsed * orb.speed + orb.phase;
@@ -2986,11 +3486,23 @@ function animate() {
     if (!isGameOver && (playerPos.x - sp.x) ** 2 + (playerPos.z - sp.z) ** 2 < 2.25) {
       sp.collected = true;
       sp.mesh.visible = false;
-      snowballAmmo += sp.value;
-      updateAmmoUI();
-      playGameSfx('pickup');
-      if (sp.value > 1) {
-        showOrbToast(`❄️ +${sp.value} Snowballs!`);
+      if (sp.powerup === 'triple-shot') {
+        activePowerups.tripleShot = true;
+        updatePowerupsUI();
+        playGameSfx('portal');
+        showOrbToast('🔱 Triple Shot! (3 snowballs, uses 1 ammo — lasts this stage)');
+      } else if (sp.powerup === 'power-shot') {
+        activePowerups.powerShot = true;
+        updatePowerupsUI();
+        playGameSfx('portal');
+        showOrbToast('⚡ Power Shot! (Faster, farther & 2× damage — lasts this stage)');
+      } else {
+        snowballAmmo += sp.value;
+        updateAmmoUI();
+        playGameSfx('pickup');
+        if (sp.value > 1) {
+          showOrbToast(`❄️ +${sp.value} Snowballs!`);
+        }
       }
     }
   }
@@ -2999,7 +3511,7 @@ function animate() {
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
     p.life -= dt;
-    p.vy -= 9.5 * dt;
+    p.vy -= (p.gravity || 9.5) * dt;
     p.mesh.position.x += p.vx * dt;
     p.mesh.position.y += p.vy * dt;
     p.mesh.position.z += p.vz * dt;
@@ -3009,7 +3521,7 @@ function animate() {
         if (!e.alive) continue;
         const d = Math.hypot(p.mesh.position.x - e.x, p.mesh.position.z - e.z);
         if (d < e.radius + 0.3 && Math.abs(p.mesh.position.y - e.hitHeight) < 1.2) {
-          e.hp--;
+          e.hp -= (p.damage || 1);
           e.hitFlash = 0.2;
           playGameSfx('hit');
           if (e.hp <= 0) {
