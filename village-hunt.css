@@ -452,8 +452,8 @@ kbd {
 
 .vh-settings-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
   text-align: left;
   margin-bottom: 12px;
 }

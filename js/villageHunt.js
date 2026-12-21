@@ -68,6 +68,16 @@ const mapCtx = mapCanvas ? mapCanvas.getContext('2d') : null;
 const orbToastEl = document.getElementById('vh-orb-toast');
 const detailSelectEl = document.getElementById('vh-detail-select');
 const bgSelectEl = document.getElementById('vh-bg-select');
+const stageSelectEl = document.getElementById('vh-stage-select');
+const MAX_STAGES = 20;
+if (stageSelectEl) {
+  for (let i = 1; i <= MAX_STAGES; i++) {
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    opt.textContent = `Stage ${String(i).padStart(2, '0')}`;
+    stageSelectEl.appendChild(opt);
+  }
+}
 const promptEl = document.getElementById('vh-prompt');
 const overlayEl = document.getElementById('vh-overlay');
 const enterBtn = document.getElementById('vh-enter-btn');
@@ -1648,14 +1658,15 @@ function buildShop(def, x, z, rotY, rng) {
 
 // Perimeter background uses its own RNG stream so switching backgrounds never reshuffles the
 // village layout, and can be swapped without rebuilding the whole village.
-function applyPerimeterBackground(seed) {
+function applyPerimeterBackground(seed, forcedBg = null) {
   if (bgUpdater && bgUpdater.group) {
     villageGroup.remove(bgUpdater.group);
     disposeGroup(bgUpdater.group);
   }
   const bgRng = createRNG((seed ^ 0x9e3779b1) >>> 0);
-  activeBgType =
-    selectedBgChoice === 'random'
+  activeBgType = forcedBg
+    ? forcedBg
+    : selectedBgChoice === 'random'
       ? BG_OPTIONS[Math.floor(bgRng() * BG_OPTIONS.length)]
       : selectedBgChoice;
   bgUpdater = buildPerimeterBackground(activeBgType, bgRng);
@@ -1897,20 +1908,85 @@ function createSnowmanEnemy(x, z, rng) {
 
 // ---------- Floating Glowing Snowball Weapon Pickups & Projectiles ----------
 const _snowballGeo = new THREE.SphereGeometry(0.18, 12, 10);
+const _electronGeo = new THREE.SphereGeometry(0.075, 10, 8);
+const _orbitRingGeo = new THREE.TorusGeometry(0.42, 0.012, 6, 28);
 const _snowballPickupMat = new THREE.MeshStandardMaterial({
   color: '#e0f2fe',
   emissive: '#38bdf8',
   emissiveIntensity: 1.3,
   roughness: 0.2,
 });
+const _electronMat = new THREE.MeshStandardMaterial({
+  color: '#ffffff',
+  emissive: '#7dd3fc',
+  emissiveIntensity: 1.8,
+  roughness: 0.15,
+});
+const _orbitRingMat = new THREE.MeshBasicMaterial({
+  color: '#bae6fd',
+  transparent: true,
+  opacity: 0.4,
+});
 _snowballGeo.userData.shared = true;
+_electronGeo.userData.shared = true;
+_orbitRingGeo.userData.shared = true;
 _snowballPickupMat.userData.shared = true;
+_electronMat.userData.shared = true;
+_orbitRingMat.userData.shared = true;
 
-function spawnSnowballPickup(x, y, z, rng) {
-  const m = new THREE.Mesh(_snowballGeo, _snowballPickupMat);
-  m.position.set(x, y, z);
-  villageGroup.add(m);
-  snowballPickups.push({ mesh: m, x, baseY: y, z, phase: rng() * Math.PI * 2, collected: false });
+function spawnSnowballPickup(x, y, z, rng, value = 1) {
+  const isAtom = value === 5;
+  if (!isAtom) {
+    const m = new THREE.Mesh(_snowballGeo, _snowballPickupMat);
+    m.position.set(x, y, z);
+    villageGroup.add(m);
+    snowballPickups.push({ mesh: m, x, baseY: y, z, phase: rng() * Math.PI * 2, value: 1, orbits: null, collected: false });
+    return;
+  }
+
+  // Classic atom-style 5-snowball pickup: 1 nucleus + 4 orbiting snowballs
+  const g = new THREE.Group();
+  g.position.set(x, y + 0.15, z);
+  const nucleus = new THREE.Mesh(_snowballGeo, _snowballPickupMat);
+  g.add(nucleus);
+
+  const tilts = [
+    [0.55, 0.0, 0.2],
+    [-0.55, 0.9, 0.4],
+    [0.95, 1.8, -0.3],
+    [0.2, 2.5, 1.1],
+  ];
+  const orbits = [];
+  for (let o = 0; o < 4; o++) {
+    const orbitGroup = new THREE.Group();
+    orbitGroup.rotation.set(tilts[o][0], tilts[o][1], tilts[o][2]);
+    const ring = new THREE.Mesh(_orbitRingGeo, _orbitRingMat);
+    orbitGroup.add(ring);
+    const electron = new THREE.Mesh(_electronGeo, _electronMat);
+    electron.position.set(0.42, 0, 0);
+    orbitGroup.add(electron);
+    g.add(orbitGroup);
+    orbits.push({ electron, speed: 2.6 + o * 0.45, phase: o * 1.57 });
+  }
+  villageGroup.add(g);
+  snowballPickups.push({ mesh: g, x, baseY: y + 0.15, z, phase: rng() * Math.PI * 2, value: 5, orbits, collected: false });
+}
+
+function getStageConfig(stage, rng) {
+  if (stage === 1) {
+    return { bg: 'pine-forest', tod: 'day', weather: 'snowing', robots: 3, snowmen: 0, orbCount: 10 };
+  }
+  if (stage === 2) {
+    return { bg: 'pine-forest', tod: 'night', weather: 'snowing', robots: 5, snowmen: 0, orbCount: 15 };
+  }
+  return {
+    bg: null,
+    tod: TOD_OPTIONS[Math.floor(rng() * TOD_OPTIONS.length)],
+    weather: WEATHER_OPTIONS[Math.floor(rng() * WEATHER_OPTIONS.length)],
+    robots: 1 + stage,
+    snowmen: 1 + stage,
+    orbCount: 17,
+  };
 }
 
 function throwSnowball() {
@@ -2079,12 +2155,13 @@ function buildVillage(seed) {
   seedEl.textContent = `Seed #${seed}`;
   if (stageLabelEl) stageLabelEl.textContent = formatStage(stageNum);
 
-  // Randomize Time of Day & Weather per stage
-  currentTod = TOD_OPTIONS[Math.floor(rng() * TOD_OPTIONS.length)];
-  currentWeather = WEATHER_OPTIONS[Math.floor(rng() * WEATHER_OPTIONS.length)];
+  // Apply Stage-specific or randomized Time of Day, Weather, and Background
+  const stageCfg = getStageConfig(stageNum, rng);
+  currentTod = stageCfg.tod;
+  currentWeather = stageCfg.weather;
   applyAtmosphere(currentTod, currentWeather);
 
-  applyPerimeterBackground(seed);
+  applyPerimeterBackground(seed, stageCfg.bg);
 
   // Streets & Sidewalks
   const roadMat = sharedMat({ color: '#273142', roughness: 0.88 });
@@ -2254,10 +2331,24 @@ function buildVillage(seed) {
     orbs.push(createFloatingCosmicOrb(ox, 1.32, oz, rng));
   }
 
+  // Keep exact stage orb count (e.g. 10 on Stage 01, 15 on Stage 02, 17 on later stages)
+  if (orbs.length > stageCfg.orbCount) {
+    for (let i = orbs.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = orbs[i];
+      orbs[i] = orbs[j];
+      orbs[j] = tmp;
+    }
+    const removed = orbs.splice(stageCfg.orbCount);
+    for (const ro of removed) {
+      villageGroup.remove(ro.group);
+    }
+  }
+
   if (orbCountEl) orbCountEl.textContent = '0';
   if (orbTotalEl) orbTotalEl.textContent = String(orbs.length);
 
-  // Spawn abundant floating glowing snowball pickups (26 outdoors across the village)
+  // Spawn abundant floating glowing snowball pickups (~30% are 5-snowball atom clusters!)
   for (let i = 0; i < 26; i++) {
     let sx = 0;
     let sz = 0;
@@ -2274,12 +2365,13 @@ function buildVillage(seed) {
       }
       if (!hit) break;
     }
-    spawnSnowballPickup(sx, 1.05, sz, rng);
+    const value = rng() < 0.30 ? 5 : 1;
+    spawnSnowballPickup(sx, 1.05, sz, rng, value);
   }
 
-  // Spawn enemies (Evil Robots & Evil Snowmen — grows as stageNum increases!)
-  const robotCount = 1 + stageNum;
-  const snowmanCount = 1 + stageNum;
+  // Spawn enemies (explicit counts for Stage 01/02; scales up on Stages 03–20)
+  const robotCount = stageCfg.robots;
+  const snowmanCount = stageCfg.snowmen;
   const findOpenSpot = () => {
     for (let attempt = 0; attempt < 30; attempt++) {
       const ex = (rng() - 0.5) * 68;
@@ -2549,6 +2641,13 @@ function engageMouseLook(clientX, clientY) {
   }
 }
 
+if (stageSelectEl) {
+  stageSelectEl.addEventListener('change', (e) => {
+    stageNum = Math.max(1, Math.min(MAX_STAGES, Number(e.target.value) || 1));
+    buildVillage(currentSeed);
+  });
+}
+
 enterBtn.addEventListener('click', () => {
   overlayEl.classList.add('hidden');
   engageMouseLook();
@@ -2561,7 +2660,7 @@ if (retryBtn) {
     invincibilityTimer = 0;
     isGameOver = false;
     snowballAmmo = 0;
-    stageNum = 1;
+    stageNum = stageSelectEl ? Number(stageSelectEl.value) || 1 : 1;
     totalOrbsCollectedRun = 0;
     if (damageVignetteEl) damageVignetteEl.classList.remove('pulsing');
     if (gameOverEl) gameOverEl.classList.add('hidden');
@@ -2847,28 +2946,47 @@ function animate() {
     }
   }
 
-  // Animate swirling portal & advance to next stage on entry
+  // Animate swirling portal & advance to next stage on entry (up to Stage 20)
   if (activePortal) {
     activePortal.outerRing.rotation.z = elapsed * 1.4;
     activePortal.swirlMat.uniforms.uTime.value = elapsed;
     if (!isGameOver && Math.hypot(playerPos.x - activePortal.x, playerPos.z - activePortal.z) < 2.1) {
-      stageNum++;
-      currentSeed = Math.floor(Math.random() * 900000) + 100000;
-      buildVillage(currentSeed);
-      showStageBanner(stageNum);
+      if (stageNum >= MAX_STAGES) {
+        isGameOver = true;
+        mouseLookActive = false;
+        if (isLocked && document.exitPointerLock) document.exitPointerLock();
+        if (gameOverStatsEl) {
+          gameOverStatsEl.textContent = `🎉 You cleared all ${MAX_STAGES} stages and collected ${totalOrbsCollectedRun} Cosmic Orbs!`;
+        }
+        if (gameOverEl) gameOverEl.classList.remove('hidden');
+      } else {
+        stageNum++;
+        currentSeed = Math.floor(Math.random() * 900000) + 100000;
+        buildVillage(currentSeed);
+        showStageBanner(stageNum);
+      }
     }
   }
 
-  // Animate & collect glowing Snowball pickups
+  // Animate & collect glowing Snowball pickups (single + 5-snowball atom clusters)
   for (const sp of snowballPickups) {
     if (sp.collected) continue;
     sp.mesh.position.y = sp.baseY + Math.sin(elapsed * 2.8 + sp.phase) * 0.1;
+    if (sp.orbits) {
+      for (const orb of sp.orbits) {
+        const a = elapsed * orb.speed + orb.phase;
+        orb.electron.position.set(Math.cos(a) * 0.42, Math.sin(a) * 0.42, 0);
+      }
+    }
     if (!isGameOver && (playerPos.x - sp.x) ** 2 + (playerPos.z - sp.z) ** 2 < 2.25) {
       sp.collected = true;
       sp.mesh.visible = false;
-      snowballAmmo++;
+      snowballAmmo += sp.value;
       updateAmmoUI();
       playGameSfx('pickup');
+      if (sp.value > 1) {
+        showOrbToast(`❄️ +${sp.value} Snowballs!`);
+      }
     }
   }
 
