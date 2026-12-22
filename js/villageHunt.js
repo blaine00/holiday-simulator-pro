@@ -51,6 +51,7 @@ const bgLabelEl = document.getElementById('vh-bg-label');
 const orbCountEl = document.getElementById('vh-orb-count');
 const orbTotalEl = document.getElementById('vh-orb-total');
 const ammoCountEl = document.getElementById('vh-ammo-count');
+const gemCountEl = document.getElementById('vh-gem-count');
 const powerupsEl = document.getElementById('vh-powerups');
 const heartsEl = document.getElementById('vh-hearts');
 const stageLabelEl = document.getElementById('vh-stage-label');
@@ -1800,16 +1801,28 @@ let lives = 4;
 let invincibilityTimer = 0;
 let isGameOver = false;
 let snowballAmmo = 0;
+let gemCount = 0;
+let giftBoxes = [];
+let gemPickups = [];
 let activePowerups = { tripleShot: false, powerShot: false, speedBoost: false };
 let totalOrbsCollectedRun = 0;
 let fountainUpdater = null;
 let plazaCollisionRadius = 1.35;
 let isBoardwalkStage = false;
 let isFactoryStage = false;
+let isCityStage = false;
+let isForestHutsStage = false;
+let isHotelStage = false;
 let factoryColliders = [];
 let factoryRooms = [];
 let factoryConveyors = [];
 let factoryUpdater = null;
+let customColliders = [];
+let customRegions = [];
+let customStairs = [];
+let customUpperFloorY = 0;
+let customFloorZones = [];
+let campfireUpdater = null;
 const BOARDWALK_DECK_Y = 0.85;
 let stageGroundY = 0.08;
 let boardwalkWalkables = [];
@@ -1838,6 +1851,313 @@ function updateHeartsUI() {
 
 function updateAmmoUI() {
   if (ammoCountEl) ammoCountEl.textContent = String(snowballAmmo);
+}
+
+function updateGemsUI() {
+  if (gemCountEl) gemCountEl.textContent = String(gemCount);
+}
+
+// ---------- Floating Gift Boxes & Semi-Translucent Glass Gem Stones ----------
+const GIFT_WRAP_COLORS = ['#dc2626', '#16a34a', '#2563eb', '#9333ea', '#db2777', '#0891b2', '#ea580c', '#eab308', '#4f46e5', '#0d9488'];
+const GIFT_RIBBON_COLORS = ['#facc15', '#f8fafc', '#fde68a', '#fda4af', '#7dd3fc', '#c4b5fd'];
+const GEM_COLORS = ['#fb7185', '#38bdf8', '#34d399', '#c084fc', '#fde047', '#2dd4bf', '#f472b6', '#fb923c'];
+const _gemGeo = new THREE.OctahedronGeometry(0.22, 0);
+_gemGeo.userData.shared = true;
+
+function createFloatingGiftBox(x, baseY, z, rng) {
+  const w = 0.72 + rng() * 0.58;
+  const h = 0.62 + rng() * 0.62;
+  const d = 0.72 + rng() * 0.58;
+  const wrapCol = GIFT_WRAP_COLORS[Math.floor(rng() * GIFT_WRAP_COLORS.length)];
+  const ribCol = GIFT_RIBBON_COLORS[Math.floor(rng() * GIFT_RIBBON_COLORS.length)];
+
+  const wrapMat = new THREE.MeshStandardMaterial({
+    color: wrapCol,
+    roughness: 0.55,
+    metalness: 0.08,
+    transparent: true,
+    opacity: 1,
+  });
+  const innerMat = new THREE.MeshStandardMaterial({
+    color: '#1a110b',
+    roughness: 0.9,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 1,
+  });
+  const ribMat = new THREE.MeshStandardMaterial({
+    color: ribCol,
+    roughness: 0.3,
+    metalness: 0.35,
+    transparent: true,
+    opacity: 1,
+  });
+  // Glowing golden light radiating from inside the empty open box!
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: '#fef08a',
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: '#fde68a',
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const group = new THREE.Group();
+  group.position.set(x, baseY, z);
+
+  // Hollow open-top base box matching generatePresents() in decorationsGenerator.js
+  // (4 separate walls + bottom slab + dark interior pad so it looks truly empty when opened!)
+  const wallT = 0.045;
+  const bottom = new THREE.Mesh(new THREE.BoxGeometry(w, wallT, d), wrapMat);
+  bottom.position.y = wallT * 0.5;
+  const wallF = new THREE.Mesh(new THREE.BoxGeometry(w, h, wallT), wrapMat);
+  wallF.position.set(0, h * 0.5, d * 0.5 - wallT * 0.5);
+  const wallB = new THREE.Mesh(new THREE.BoxGeometry(w, h, wallT), wrapMat);
+  wallB.position.set(0, h * 0.5, -d * 0.5 + wallT * 0.5);
+  const wallL = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d - wallT * 2), wrapMat);
+  wallL.position.set(-w * 0.5 + wallT * 0.5, h * 0.5, 0);
+  const wallR = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d - wallT * 2), wrapMat);
+  wallR.position.set(w * 0.5 - wallT * 0.5, h * 0.5, 0);
+  const innerPad = new THREE.Mesh(new THREE.PlaneGeometry(w - wallT * 2, d - wallT * 2), innerMat);
+  innerPad.rotation.x = -Math.PI / 2;
+  innerPad.position.y = wallT + 0.005;
+  for (const wall of [bottom, wallF, wallB, wallL, wallR]) {
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+  }
+  group.add(bottom, wallF, wallB, wallL, wallR, innerPad);
+
+  // Side ribbons stopping at the rim so the top stays completely open
+  const ribW = Math.min(w, d) * 0.14;
+  const ribThick = 0.016;
+  const ribF = new THREE.Mesh(new THREE.BoxGeometry(ribW, h, ribThick), ribMat);
+  ribF.position.set(0, h * 0.5, d * 0.5 + ribThick * 0.5);
+  const ribB = ribF.clone();
+  ribB.position.z = -d * 0.5 - ribThick * 0.5;
+  const ribL = new THREE.Mesh(new THREE.BoxGeometry(ribThick, h, ribW), ribMat);
+  ribL.position.set(-w * 0.5 - ribThick * 0.5, h * 0.5, 0);
+  const ribR = ribL.clone();
+  ribR.position.x = w * 0.5 + ribThick * 0.5;
+  group.add(ribF, ribB, ribL, ribR);
+
+  // Inner glowing floor light & upward light shaft (activates as soon as lid pops off!)
+  const innerGlow = new THREE.Mesh(new THREE.PlaneGeometry(w - wallT * 2.2, d - wallT * 2.2), glowMat);
+  innerGlow.rotation.x = -Math.PI / 2;
+  innerGlow.position.y = wallT + 0.025;
+  const beamH = h * 2.1;
+  const lightBeam = new THREE.Mesh(
+    new THREE.CylinderGeometry(Math.max(w, d) * 0.62, Math.min(w, d) * 0.36, beamH, 16, 1, true),
+    beamMat
+  );
+  lightBeam.position.y = h * 0.65 + beamH * 0.5;
+  group.add(innerGlow, lightBeam);
+
+  // Separate Lid Group matching decorationsGenerator.js (cap + cross ribbons + 4-loop bow)
+  const lidGroup = new THREE.Group();
+  const lidH = Math.min(0.18, h * 0.32);
+  const lidW = w + 0.07;
+  const lidD = d + 0.07;
+  lidGroup.position.set(0, h - lidH * 0.25, 0);
+
+  const lidCap = new THREE.Mesh(new THREE.BoxGeometry(lidW, lidH, lidD), wrapMat);
+  lidCap.position.y = lidH * 0.5;
+  const lidR1 = new THREE.Mesh(new THREE.BoxGeometry(lidW + 0.02, lidH + 0.02, ribW), ribMat);
+  lidR1.position.y = lidH * 0.5;
+  const lidR2 = new THREE.Mesh(new THREE.BoxGeometry(ribW, lidH + 0.02, lidD + 0.02), ribMat);
+  lidR2.position.y = lidH * 0.5;
+  lidCap.castShadow = true;
+  lidGroup.add(lidCap, lidR1, lidR2);
+
+  // Festive 4-loop ribbon bow on top of the lid
+  const bowGeo = new THREE.TorusGeometry(Math.max(0.09, ribW * 0.9), Math.max(0.025, ribW * 0.22), 6, 12);
+  for (let i = 0; i < 4; i++) {
+    const loop = new THREE.Mesh(bowGeo, ribMat);
+    loop.position.y = lidH + 0.08;
+    loop.rotation.y = (i * Math.PI) / 2 + 0.35;
+    loop.rotation.x = Math.PI / 3;
+    lidGroup.add(loop);
+  }
+  group.add(lidGroup);
+
+  villageGroup.add(group);
+  giftBoxes.push({
+    group,
+    lidGroup,
+    wrapMat,
+    innerMat,
+    ribMat,
+    glowMat,
+    beamMat,
+    x,
+    z,
+    baseY,
+    w,
+    h,
+    d,
+    radius: Math.max(w, d) * 0.58,
+    phase: rng() * Math.PI * 2,
+    opened: false,
+    openAge: 0,
+    lidVy: 0,
+    lidVx: 0,
+    lidVz: 0,
+    lidSpinX: 0,
+    lidSpinZ: 0,
+    removed: false,
+  });
+}
+
+function openGiftBox(gb) {
+  if (gb.opened) return;
+  gb.opened = true;
+  gb.openAge = 0;
+  gb.lidVy = 5.2 + Math.random() * 1.4;
+  const ang = Math.random() * Math.PI * 2;
+  gb.lidVx = Math.cos(ang) * 1.6;
+  gb.lidVz = Math.sin(ang) * 1.6;
+  gb.lidSpinX = (Math.random() > 0.5 ? 1 : -1) * (3.5 + Math.random() * 2.5);
+  gb.lidSpinZ = (Math.random() > 0.5 ? 1 : -1) * (3.2 + Math.random() * 2.2);
+
+  playGameSfx('portal');
+
+  // Light particle shower bursting out of the open box!
+  const sparkCount = 42;
+  const sparkPos = new Float32Array(sparkCount * 3);
+  const sparkCol = new Float32Array(sparkCount * 3);
+  const sparkVel = [];
+  const pPalette = ['#fef08a', '#fde047', '#ffffff', '#7dd3fc', '#f9a8d4'];
+  const tmpC = new THREE.Color();
+  const originY = gb.group.position.y + gb.h * 0.85;
+  for (let i = 0; i < sparkCount; i++) {
+    sparkPos[i * 3] = gb.x + (Math.random() - 0.5) * gb.w * 0.5;
+    sparkPos[i * 3 + 1] = originY;
+    sparkPos[i * 3 + 2] = gb.z + (Math.random() - 0.5) * gb.d * 0.5;
+    tmpC.set(pPalette[i % pPalette.length]).multiplyScalar(1.9);
+    sparkCol[i * 3] = tmpC.r;
+    sparkCol[i * 3 + 1] = tmpC.g;
+    sparkCol[i * 3 + 2] = tmpC.b;
+    const pa = Math.random() * Math.PI * 2;
+    const sp = 1.0 + Math.random() * 3.0;
+    sparkVel.push({ vx: Math.cos(pa) * sp, vy: 2.6 + Math.random() * 3.8, vz: Math.sin(pa) * sp });
+  }
+  const sparkGeo = new THREE.BufferGeometry();
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+  sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
+  const sparkMat = new THREE.PointsMaterial({
+    map: getOrbParticleTex(),
+    size: 0.28,
+    vertexColors: true,
+    transparent: true,
+    opacity: 1.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const sparkPts = new THREE.Points(sparkGeo, sparkMat);
+  sparkPts.frustumCulled = false;
+  villageGroup.add(sparkPts);
+  explosions.push({ parts: [], clonedMats: [], sparkPts, sparkGeo, sparkMat, sparkPos, sparkVel, age: 0, duration: 2.6 });
+
+  // Spawn 3 to 7 semi-translucent glass-like floating Gem Stones!
+  const count = 3 + Math.floor(Math.random() * 5);
+  for (let i = 0; i < count; i++) {
+    const col = GEM_COLORS[Math.floor(Math.random() * GEM_COLORS.length)];
+    const gemMat = new THREE.MeshPhysicalMaterial({
+      color: col,
+      emissive: col,
+      emissiveIntensity: 0.5,
+      transparent: true,
+      opacity: 0.72,
+      roughness: 0.08,
+      metalness: 0.12,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    });
+    const gem = new THREE.Mesh(_gemGeo, gemMat);
+    gem.position.set(gb.x, originY + 0.1, gb.z);
+    gem.scale.set(0.95, 1.35, 0.95);
+    const ga = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+    const gSpd = 1.9 + Math.random() * 1.4;
+    villageGroup.add(gem);
+    gemPickups.push({
+      mesh: gem,
+      x: gb.x,
+      y: originY + 0.1,
+      z: gb.z,
+      vx: Math.cos(ga) * gSpd,
+      vy: 3.6 + Math.random() * 1.8,
+      vz: Math.sin(ga) * gSpd,
+      settleY: stageGroundY + 0.95,
+      settled: false,
+      phase: Math.random() * Math.PI * 2,
+      collected: false,
+    });
+  }
+  showOrbToast(`🎁 Opened a Gift Box! ${count} gems burst out!`);
+}
+
+function spawnStageGiftBoxes(layout, rng) {
+  let spots = [];
+  if (layout === 'boardwalk') {
+    spots = [
+      [-6.5, BOARDWALK_DECK_Y + 0.45, -2.5],
+      [6.5, BOARDWALK_DECK_Y + 0.45, 5.5],
+      [-33.5, BOARDWALK_DECK_Y + 0.45, -1.5],
+      [34.5, BOARDWALK_DECK_Y + 0.45, -3.5],
+      [0, BOARDWALK_DECK_Y + 0.45, -34.0],
+    ];
+  } else if (layout === 'factory') {
+    spots = [
+      [-11.5, 0.55, 11.5],
+      [11.5, 0.55, -11.5],
+      [-24.5, 0.55, -8.5],
+      [21.5, 0.55, 0],
+      [30.5, 0.55, 16.5],
+    ];
+  } else if (layout === 'city') {
+    spots = [
+      [-14, 0.55, 0],
+      [14, 0.55, 0],
+      [0, 0.55, -16],
+      [-25.25, 0.55, -18.5],
+      [25.25, 0.55, 18.5],
+    ];
+  } else if (layout === 'forest-huts') {
+    spots = [
+      [-12, 0.55, -5],
+      [12, 0.55, -5],
+      [-18, 0.55, 14],
+      [18, 0.55, 14],
+      [0, 0.55, -21],
+    ];
+  } else if (layout === 'hotel') {
+    spots = [
+      [-8, 0.55, 10],
+      [8, 0.55, 10],
+      [-15, 0.55, -12],
+      [15, 0.55, -12],
+      [0, 0.55, -34.5],
+    ];
+  } else {
+    spots = [
+      [-14, 0.55, 2.5],
+      [14, 0.55, -2.5],
+      [-2.5, 0.55, -16],
+      [2.5, 0.55, 16],
+      [22, 0.55, 2.5],
+    ];
+  }
+  for (const [gx, gy, gz] of spots) {
+    createFloatingGiftBox(gx, gy, gz, rng);
+  }
 }
 
 function updatePowerupsUI() {
@@ -2379,8 +2699,18 @@ function playGameSfx(kind) {
 // ---------- Swirling Portal ----------
 function spawnPortal() {
   if (activePortal) return;
-  const px = 0;
-  const pz = isBoardwalkStage ? 8.2 : isFactoryStage ? 0 : -8.5;
+  const px = isForestHutsStage ? 0 : 0;
+  const pz = isBoardwalkStage
+    ? 8.2
+    : isFactoryStage
+      ? 0
+      : isCityStage
+        ? -7.5
+        : isForestHutsStage
+          ? -5.5
+          : isHotelStage
+            ? 4.0
+            : -8.5;
   const py = (isBoardwalkStage ? BOARDWALK_DECK_Y : 0) + 2.35;
   const pGroup = new THREE.Group();
   pGroup.position.set(px, py, pz);
@@ -2434,7 +2764,13 @@ function spawnPortal() {
       ? '🌀 All orbs found! A giant portal has opened by the Grand Christmas Tree!'
       : isFactoryStage
         ? '🌀 All orbs found! A giant portal has opened on the Factory Floor!'
-        : '🌀 All orbs found! A giant portal has opened in Town Square!'
+        : isCityStage
+          ? '🌀 All orbs found! A giant portal has opened in Central City Plaza!'
+          : isForestHutsStage
+            ? '🌀 All orbs found! A giant portal has opened at the Campfire Clearing!'
+            : isHotelStage
+              ? '🌀 All orbs found! A giant portal has opened in the Grand Hotel Lobby!'
+              : '🌀 All orbs found! A giant portal has opened in Town Square!'
   );
 }
 
@@ -2643,6 +2979,85 @@ function getStageConfig(stage, rng) {
       snowmen: 3,
       orbCount: 16,
       layout: 'factory',
+      variant: 1,
+    };
+  }
+  if (stage === 7) {
+    return {
+      bg: 'pine-forest',
+      tod: 'night',
+      weather: 'snowing',
+      robots: 7,
+      snowmen: 4,
+      orbCount: 16,
+      layout: 'factory',
+      variant: 2,
+    };
+  }
+  if (stage === 8) {
+    return {
+      bg: 'mountains',
+      tod: 'dusk',
+      weather: 'clear',
+      robots: 7,
+      snowmen: 4,
+      orbCount: 18,
+      layout: 'city',
+    };
+  }
+  if (stage === 9) {
+    return {
+      bg: 'mountains',
+      tod: 'night',
+      weather: 'snowing',
+      robots: 8,
+      snowmen: 5,
+      orbCount: 18,
+      layout: 'city',
+    };
+  }
+  if (stage === 10) {
+    return {
+      bg: 'pine-forest',
+      tod: 'day',
+      weather: 'clear',
+      robots: 5,
+      snowmen: 6,
+      orbCount: 16,
+      layout: 'forest-huts',
+    };
+  }
+  if (stage === 11) {
+    return {
+      bg: 'pine-forest',
+      tod: 'night',
+      weather: 'foggy',
+      robots: 6,
+      snowmen: 7,
+      orbCount: 16,
+      layout: 'forest-huts',
+    };
+  }
+  if (stage === 12) {
+    return {
+      bg: 'pine-forest',
+      tod: 'day',
+      weather: 'clear',
+      robots: 5,
+      snowmen: 4,
+      orbCount: 16,
+      layout: 'hotel',
+    };
+  }
+  if (stage === 13) {
+    return {
+      bg: 'pine-forest',
+      tod: 'night',
+      weather: 'snowing',
+      robots: 6,
+      snowmen: 5,
+      orbCount: 16,
+      layout: 'hotel',
     };
   }
   return {
@@ -4059,25 +4474,30 @@ function buildFactoryConveyor(parent, x1, z1, x2, z2, width, speed, rng, mats) {
 
 function buildStage06Factory(seed, rng, stageCfg) {
   isFactoryStage = true;
+  const isVar2 = stageCfg.variant === 2;
   stageGroundY = 0.08;
   factoryColliders = [];
   factoryRooms = [];
   factoryConveyors = [];
 
   const mats = {
-    floor: sharedMat({ color: '#475569', roughness: 0.85, metalness: 0.12 }),
-    hallFloor: sharedMat({ color: '#334155', roughness: 0.82 }),
-    wall: sharedMat({ color: '#64748b', roughness: 0.88 }),
-    roomWall: sharedMat({ color: '#7c8b9c', roughness: 0.88 }),
-    ceiling: sharedMat({ color: '#1e293b', roughness: 0.92 }),
-    steel: sharedMat({ color: '#1e293b', metalness: 0.72, roughness: 0.35 }),
+    floor: sharedMat({ color: isVar2 ? '#3b4252' : '#475569', roughness: 0.85, metalness: 0.14 }),
+    hallFloor: sharedMat({ color: isVar2 ? '#2e3440' : '#334155', roughness: 0.82 }),
+    wall: sharedMat({ color: isVar2 ? '#4c566a' : '#64748b', roughness: 0.88 }),
+    roomWall: sharedMat({ color: isVar2 ? '#5e6b7c' : '#7c8b9c', roughness: 0.88 }),
+    ceiling: sharedMat({ color: isVar2 ? '#151c27' : '#1e293b', roughness: 0.92 }),
+    steel: sharedMat({ color: '#1e293b', metalness: 0.75, roughness: 0.32 }),
     chrome: sharedMat({ color: '#e2e8f0', metalness: 0.88, roughness: 0.18 }),
-    hazard: sharedMat({ color: '#eab308', roughness: 0.55 }),
-    machine: sharedMat({ color: '#991b1b', metalness: 0.45, roughness: 0.45 }),
+    hazard: sharedMat({ color: isVar2 ? '#38bdf8' : '#eab308', roughness: 0.5 }),
+    machine: sharedMat({ color: isVar2 ? '#0f766e' : '#991b1b', metalness: 0.52, roughness: 0.38 }),
     darkVoid: sharedMat({ color: '#090d16', roughness: 0.95 }),
-    gold: sharedMat({ color: '#facc15', metalness: 0.65, roughness: 0.3 }),
-    glass: sharedMat({ color: '#bfdbfe', transparent: true, opacity: 0.24, roughness: 0.1, metalness: 0.2 }),
-    lampGlow: sharedMat({ color: '#fff7ed', emissive: '#fde68a', emissiveIntensity: 1.75 }),
+    gold: sharedMat({ color: isVar2 ? '#fb923c' : '#facc15', metalness: 0.65, roughness: 0.3 }),
+    glass: sharedMat({ color: isVar2 ? '#e0f2fe' : '#bfdbfe', transparent: true, opacity: 0.24, roughness: 0.1, metalness: 0.2 }),
+    lampGlow: sharedMat({
+      color: isVar2 ? '#e0f2fe' : '#fff7ed',
+      emissive: isVar2 ? '#7dd3fc' : '#fde68a',
+      emissiveIntensity: 1.75,
+    }),
   };
 
   const MAIN_H = 6.6;
@@ -4199,9 +4619,17 @@ function buildStage06Factory(seed, rng, stageCfg) {
   addFactoryWall(villageGroup, 25, 24, 37, 24, ROOM_H, mats.roomWall, winOpts(7, 3.8));
 
   // Large Moving Conveyor Belts on the Main Assembly Floor!
-  buildFactoryConveyor(villageGroup, -13.5, -5.5, 13.0, -5.5, 2.3, 2.4, rng, mats);
-  buildFactoryConveyor(villageGroup, 13.0, 5.5, -13.5, 5.5, 2.1, 2.1, rng, mats);
-  buildFactoryConveyor(villageGroup, 0, -14.2, 0, -7.8, 1.9, 1.9, rng, mats);
+  if (isVar2) {
+    // Stage 07 Variation: Faster reversed twin belts + side feeder cross-belts!
+    buildFactoryConveyor(villageGroup, 13.0, -5.8, -13.5, -5.8, 2.2, 3.0, rng, mats);
+    buildFactoryConveyor(villageGroup, -13.5, 5.8, 13.0, 5.8, 2.2, 2.8, rng, mats);
+    buildFactoryConveyor(villageGroup, -9.0, 14.0, -9.0, 7.6, 1.8, 2.3, rng, mats);
+    buildFactoryConveyor(villageGroup, 9.0, -14.0, 9.0, -7.6, 1.8, 2.3, rng, mats);
+  } else {
+    buildFactoryConveyor(villageGroup, -13.5, -5.5, 13.0, -5.5, 2.3, 2.4, rng, mats);
+    buildFactoryConveyor(villageGroup, 13.0, 5.5, -13.5, 5.5, 2.1, 2.1, rng, mats);
+    buildFactoryConveyor(villageGroup, 0, -14.2, 0, -7.8, 1.9, 1.9, rng, mats);
+  }
 
   // Room Props: Festive crates, control consoles, and a Christmas tree in the Elf Workshop!
   const addCrateStack = (cx, cz, col) => {
@@ -4327,13 +4755,954 @@ function buildStage06Factory(seed, rng, stageCfg) {
   }
 
   scene.add(villageGroup);
-  buildingsEl.textContent = 'Holiday Toy Factory';
+  buildingsEl.textContent = isVar2 ? 'Holiday Factory • Night Shift' : 'Holiday Toy Factory';
   renderer.shadowMap.needsUpdate = true;
 
   // Spawn player on the south side of the Main Factory Floor facing the moving conveyor belts & windows!
   playerPos.set(0, 1.65, 12.5);
   yaw = 0.0;
   pitch = 0.0;
+}
+
+// ---------- Shared Custom Stage Collider Helper ----------
+function pushCustomCollider(minX, maxX, minZ, maxZ, floor = 'all') {
+  customColliders.push({ minX, maxX, minZ, maxZ, floor });
+}
+
+// ---------- Stages 08 & 09: Big City Levels ----------
+const _skyWindowTexCache = {};
+function getSkyscraperWindowTex(baseHex = '#1e293b', litHex = '#fef08a') {
+  const key = baseHex + litHex;
+  if (_skyWindowTexCache[key]) return _skyWindowTexCache[key];
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 128, 256);
+  const cols = 6;
+  const rows = 14;
+  const cw = 128 / cols;
+  const ch = 256 / rows;
+  let s = (baseHex.charCodeAt(1) || 7) * 31;
+  const nextR = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      const rnd = nextR();
+      if (rnd < 0.62) {
+        ctx.fillStyle = rnd < 0.14 ? '#93c5fd' : litHex;
+        ctx.fillRect(col * cw + 4, r * ch + 4, cw - 8, ch - 8);
+      } else {
+        ctx.fillStyle = 'rgba(15,23,42,0.75)';
+        ctx.fillRect(col * cw + 4, r * ch + 4, cw - 8, ch - 8);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.userData.shared = true;
+  _skyWindowTexCache[key] = tex;
+  return tex;
+}
+
+// Procedural neon spray graffiti matching the train tunnel style in villageGenerator.js
+function createCityGraffitiTexture(rng) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 256, 192);
+
+  const sprayColors = ['#ff2d55', '#00e5ff', '#39ff14', '#ffd60a', '#bf5af2', '#ff6b00'];
+  const c1 = sprayColors[Math.floor(rng() * sprayColors.length)];
+  const c2 = sprayColors[Math.floor(rng() * sprayColors.length)];
+
+  for (let i = 0; i < 4; i++) {
+    const gx = 52 + rng() * 152;
+    const gy = 52 + rng() * 88;
+    const gr = 32 + rng() * 38;
+    const grad = ctx.createRadialGradient(gx, gy, 3, gx, gy, gr);
+    grad.addColorStop(0, i % 2 === 0 ? c1 : c2);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 0.96;
+
+  const tags = ['XMAS', 'NOEL', 'HO HO', 'JOY', 'SNOW', '2026', 'PEACE', 'CITY', '★'];
+  const tag = tags[Math.floor(rng() * tags.length)];
+
+  ctx.save();
+  ctx.translate(128, 96);
+  ctx.rotate((rng() - 0.5) * 0.32);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '900 54px Impact, "Arial Black", sans-serif';
+  ctx.lineWidth = 9;
+  ctx.strokeStyle = '#0f172a';
+  ctx.strokeText(tag, 0, 0);
+  ctx.fillStyle = c1;
+  ctx.fillText(tag, 0, 0);
+
+  // Paint drips
+  ctx.fillStyle = c1;
+  for (let d = 0; d < 6; d++) {
+    const dx = -58 + rng() * 116;
+    const dh = 14 + rng() * 34;
+    ctx.fillRect(dx, 22, 4, dh);
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createProjectorScreenTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 224;
+  const ctx = c.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 512, 224);
+  g.addColorStop(0, '#0c4a6e');
+  g.addColorStop(1, '#1e1b4b');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 224);
+  ctx.strokeStyle = '#7dd3fc';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 496, 208);
+
+  // Crisp slide graphic: title + festive bar chart
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('HOLIDAY SUMMIT 2026', 256, 62);
+  ctx.fillStyle = '#7dd3fc';
+  ctx.font = '18px sans-serif';
+  ctx.fillText('GRAND BALLROOM KEYNOTE PRESENTATION', 256, 94);
+
+  const barColors = ['#ef4444', '#22c55e', '#38bdf8', '#facc15', '#c084fc'];
+  const barHeights = [54, 82, 68, 94, 76];
+  for (let i = 0; i < barColors.length; i++) {
+    const bx = 118 + i * 58;
+    const bh = barHeights[i];
+    ctx.fillStyle = barColors[i];
+    ctx.fillRect(bx, 198 - bh, 38, bh);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildStage08City(seed, rng, stageCfg) {
+  isCityStage = true;
+  stageGroundY = 0.08;
+  customColliders = [];
+  customRegions = [];
+  customStairs = [];
+  customFloorZones = [];
+
+  const roadMat = sharedMat({ color: '#1f2937', roughness: 0.9 });
+  const walkMat = sharedMat({ color: '#94a3b8', roughness: 0.85 });
+  const stripeMat = sharedMat({ color: '#f8fafc', roughness: 0.8 });
+  const plazaMat = sharedMat({ color: '#cbd5e1', roughness: 0.82 });
+  const lampPoleMat = sharedMat({ color: '#0f172a', metalness: 0.72, roughness: 0.35 });
+  const lampGlowMat = sharedMat({ color: '#fef9c3', emissive: '#fde047', emissiveIntensity: 1.9 });
+  const alleyBrickMat = sharedMat({ color: '#475569', roughness: 0.92 });
+  const doorMat = sharedMat({ color: '#1e293b', metalness: 0.55, roughness: 0.45 });
+  const dumpsterMat = sharedMat({ color: '#15803d', roughness: 0.65, metalness: 0.25 });
+  const lidMat = sharedMat({ color: '#0f172a', roughness: 0.75 });
+  const junkColors = ['#78350f', '#4b5563', '#334155', '#52525b'];
+  const floorMat = sharedMat({ color: '#475569', roughness: 0.72 });
+  const wallIntMat = sharedMat({ color: '#e2e8f0', roughness: 0.86 });
+  const ceilMat = sharedMat({ color: '#cbd5e1', emissive: '#334155', emissiveIntensity: 0.35, roughness: 0.85 });
+  const counterMat = sharedMat({ color: '#78350f', roughness: 0.75 });
+
+  // Asphalt downtown ground grid
+  const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(116, 116), roadMat);
+  asphalt.rotation.x = -Math.PI / 2;
+  asphalt.position.y = 0.03;
+  asphalt.receiveShadow = true;
+  villageGroup.add(asphalt);
+
+  // Sidewalk pads lining the 4 street quadrants
+  const sidewalkPads = [
+    [-27, -27, 36, 36], [27, -27, 36, 36],
+    [-27, 27, 36, 36], [27, 27, 36, 36],
+  ];
+  for (const [bx, bz, bw, bd] of sidewalkPads) {
+    villageGroup.add(makeBox(bw, 0.14, bd, walkMat, bx, 0.07, bz, false, true));
+  }
+
+  // Central City Plaza + Grand Downtown Christmas Tree
+  const plaza = new THREE.Mesh(new THREE.CylinderGeometry(6.8, 7.1, 0.16, 24), plazaMat);
+  plaza.position.set(0, 0.08, 0);
+  villageGroup.add(plaza);
+  pushCustomCollider(-1.8, 1.8, -1.8, 1.8);
+  queueTree(villageGroup, 0, 0.16, 0, createRNG(Math.floor(rng() * 1e9)), 'low', 2.45, 110);
+
+  // Dashed lane stripes & crosswalks
+  for (let i = -38; i <= 38; i += 6) {
+    if (Math.abs(i) < 10) continue;
+    villageGroup.add(makeBox(2.8, 0.015, 0.22, stripeMat, i, 0.045, 0));
+    villageGroup.add(makeBox(0.22, 0.015, 2.8, stripeMat, 0, 0.045, i));
+  }
+  for (let s = -4.2; s <= 4.2; s += 1.4) {
+    villageGroup.add(makeBox(0.7, 0.016, 2.2, stripeMat, s, 0.046, -9.8));
+    villageGroup.add(makeBox(0.7, 0.016, 2.2, stripeMat, s, 0.046, 9.8));
+    villageGroup.add(makeBox(2.2, 0.016, 0.7, stripeMat, -9.8, 0.046, s));
+    villageGroup.add(makeBox(2.2, 0.016, 0.7, stripeMat, 9.8, 0.046, s));
+  }
+
+  // Helper: Build a tall skyscraper with a BUILT-IN enterable first-floor shop!
+  const buildCityTowerWithShop = (cfg) => {
+    const { name, x, z, w, d, totalH, towerCol, litCol, signColor, face } = cfg;
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    const shopH = 4.4;
+    const upperH = totalH - shopH;
+
+    // 1. Upper skyscraper tower resting directly on top of the shop ceiling (y = shopH .. totalH)
+    const tTex = getSkyscraperWindowTex(towerCol, litCol).clone();
+    tTex.needsUpdate = true;
+    tTex.repeat.set(Math.max(1, Math.round(w / 5.5)), Math.max(2, Math.round(upperH / 9.5)));
+    const tMat = sharedMat({
+      map: tTex,
+      emissiveMap: tTex,
+      emissive: '#ffffff',
+      emissiveIntensity: stageCfg.tod === 'day' ? 0.25 : 0.74,
+      roughness: 0.44,
+      metalness: 0.32,
+    });
+    villageGroup.add(makeBox(w, upperH, d, tMat, x, shopH + upperH * 0.5, z));
+    // Cornice ledge between ground-floor shop and upper tower
+    villageGroup.add(makeBox(w + 0.35, 0.38, d + 0.35, alleyBrickMat, x, shopH + 0.14, z));
+
+    // 2. Built-in ground-floor shop interior (open doorway facing the avenue!)
+    villageGroup.add(makeBox(w, 0.16, d, floorMat, x, 0.08, z, false, true));
+    villageGroup.add(makeBox(w - 0.1, 0.2, d - 0.1, ceilMat, x, shopH - 0.1, z));
+
+    // Solid side & back walls
+    villageGroup.add(makeBox(0.28, shopH, d, wallIntMat, x - hw + 0.14, shopH * 0.5, z));
+    villageGroup.add(makeBox(0.28, shopH, d, wallIntMat, x + hw - 0.14, shopH * 0.5, z));
+    pushCustomCollider(x - hw, x - hw + 0.28, z - hd, z + hd);
+    pushCustomCollider(x + hw - 0.28, x + hw, z - hd, z + hd);
+
+    const backZ = face === 'south' ? z - hd + 0.14 : z + hd - 0.14;
+    const frontZ = face === 'south' ? z + hd - 0.14 : z - hd + 0.14;
+    villageGroup.add(makeBox(w, shopH, 0.28, wallIntMat, x, shopH * 0.5, backZ));
+    pushCustomCollider(x - hw, x + hw, backZ - 0.14, backZ + 0.14);
+
+    // Front storefront with wide 3.6m doorway
+    const doorW = Math.min(3.6, w - 2.6);
+    const sideW = (w - doorW) * 0.5;
+    villageGroup.add(makeBox(sideW, shopH, 0.28, alleyBrickMat, x - hw + sideW * 0.5, shopH * 0.5, frontZ));
+    villageGroup.add(makeBox(sideW, shopH, 0.28, alleyBrickMat, x + hw - sideW * 0.5, shopH * 0.5, frontZ));
+    villageGroup.add(makeBox(doorW + 0.1, 1.0, 0.28, alleyBrickMat, x, shopH - 0.5, frontZ));
+    pushCustomCollider(x - hw, x - hw + sideW, frontZ - 0.14, frontZ + 0.14);
+    pushCustomCollider(x + hw - sideW, x + hw, frontZ - 0.14, frontZ + 0.14);
+
+    // Glowing built-in shop sign mounted on the cornice facade
+    const signZ = face === 'south' ? z + hd + 0.28 : z - hd - 0.28;
+    const signTex = createSignTexture(name.replace('City • ', ''), signColor, '#fef9c3', '#facc15');
+    const sign = new THREE.Mesh(
+      new THREE.BoxGeometry(Math.min(w - 1.0, 7.6), 1.05, 0.18),
+      new THREE.MeshBasicMaterial({ map: signTex })
+    );
+    sign.position.set(x, shopH + 0.12, signZ);
+    villageGroup.add(sign);
+
+    // Warm interior ceiling light & shop counter
+    const lightDisc = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), lampGlowMat);
+    lightDisc.position.set(x, shopH - 0.42, z);
+    villageGroup.add(lightDisc);
+    const counterZ = face === 'south' ? z - hd + 1.4 : z + hd - 1.4;
+    villageGroup.add(makeBox(Math.min(w - 2.6, 4.4), 0.96, 1.0, counterMat, x, 0.54, counterZ));
+    pushCustomCollider(x - 2.2, x + 2.2, counterZ - 0.5, counterZ + 0.5);
+
+    customRegions.push({ name, x1: x - hw, z1: z - hd, x2: x + hw, z2: z + hd, color: signColor });
+    orbs.push(createFloatingCosmicOrb(x, 1.35, z, rng));
+  };
+
+  // Helper: Populate an alleyway between two lined city buildings with side doors, dumpsters, junk & neon graffiti!
+  const populateAlley = (ax, zStart, zEnd, alleyW) => {
+    const minZ = Math.min(zStart, zEnd);
+    const maxZ = Math.max(zStart, zEnd);
+    const midZ = (minZ + maxZ) * 0.5;
+    const leftWallX = ax - alleyW * 0.5 + 0.04;
+    const rightWallX = ax + alleyW * 0.5 - 0.04;
+
+    // Metal side service doors on both alley walls
+    const door1 = makeBox(0.12, 2.3, 1.25, doorMat, leftWallX, 1.2, midZ - 1.8);
+    const door2 = makeBox(0.12, 2.3, 1.25, doorMat, rightWallX, 1.2, midZ + 1.8);
+    villageGroup.add(door1, door2);
+
+    // Green dumpster tucked against the left alley wall
+    const dumpX = ax - alleyW * 0.5 + 0.72;
+    const dumpZ = midZ + 1.6;
+    villageGroup.add(makeBox(1.15, 1.12, 2.1, dumpsterMat, dumpX, 0.62, dumpZ));
+    villageGroup.add(makeBox(1.22, 0.14, 2.18, lidMat, dumpX, 1.24, dumpZ));
+    pushCustomCollider(dumpX - 0.62, dumpX + 0.62, dumpZ - 1.08, dumpZ + 1.08);
+
+    // Pile of junk / cardboard & metal crates along the right alley wall
+    const junkX = ax + alleyW * 0.5 - 0.62;
+    const junkZ = midZ - 1.9;
+    for (let j = 0; j < 4; j++) {
+      const jm = sharedMat({ color: junkColors[j % junkColors.length], roughness: 0.9 });
+      const jw = 0.55 + rng() * 0.35;
+      const jh = 0.42 + rng() * 0.38;
+      const jd = 0.55 + rng() * 0.35;
+      const ox = (rng() - 0.5) * 0.35;
+      const oz = (rng() - 0.5) * 1.6;
+      villageGroup.add(makeBox(jw, jh, jd, jm, junkX + ox, jh * 0.5 + 0.08, junkZ + oz));
+    }
+    pushCustomCollider(junkX - 0.65, junkX + 0.55, junkZ - 1.15, junkZ + 1.15);
+
+    // Randomized neon spray graffiti decals on BOTH alley brick walls (tunnel style!)
+    for (const [gx, rotY, zOff] of [
+      [leftWallX + 0.04, Math.PI / 2, 1.6],
+      [leftWallX + 0.04, Math.PI / 2, -2.9],
+      [rightWallX - 0.04, -Math.PI / 2, -0.4],
+      [rightWallX - 0.04, -Math.PI / 2, 3.0],
+    ]) {
+      const gTex = createCityGraffitiTexture(rng);
+      const gMat = new THREE.MeshBasicMaterial({ map: gTex, transparent: true, depthWrite: false });
+      const decal = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.95), gMat);
+      decal.position.set(gx, 2.0 + (rng() - 0.5) * 0.55, midZ + zOff);
+      decal.rotation.y = rotY;
+      villageGroup.add(decal);
+    }
+
+    // Alley overhead service bulb
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), lampGlowMat);
+    bulb.position.set(ax, 3.9, midZ);
+    villageGroup.add(bulb);
+  };
+
+  // 8 Large Multi-Story City Buildings with Built-In Ground-Floor Shops lined along the avenues!
+  const shopTowers = [
+    // North-West block (facing South onto E-W Avenue)
+    { name: 'City • Holiday Bakery', x: -17.5, z: -17.5, w: 11, d: 11, totalH: 22, towerCol: '#1e293b', litCol: '#fde68a', signColor: '#b91c1c', face: 'south' },
+    { name: 'City • Metro Books', x: -33.5, z: -17.5, w: 12, d: 11, totalH: 30, towerCol: '#0f172a', litCol: '#bae6fd', signColor: '#1d4ed8', face: 'south' },
+    // North-East block (facing South onto E-W Avenue)
+    { name: 'City • Starlight Café', x: 17.5, z: -17.5, w: 11, d: 11, totalH: 28, towerCol: '#1e1b4b', litCol: '#fcd34d', signColor: '#0f766e', face: 'south' },
+    { name: 'City • Toy Emporium', x: 33.5, z: -17.5, w: 12, d: 11, totalH: 34, towerCol: '#172554', litCol: '#fde68a', signColor: '#7e22ce', face: 'south' },
+    // South-West block (facing North onto E-W Avenue)
+    { name: 'City • Winter Arcade', x: -17.5, z: 17.5, w: 11, d: 11, totalH: 25, towerCol: '#1e293b', litCol: '#fef08a', signColor: '#7e22ce', face: 'north' },
+    { name: 'City • Alpine Gear', x: -33.5, z: 17.5, w: 12, d: 11, totalH: 32, towerCol: '#0f172a', litCol: '#e0f2fe', signColor: '#0f766e', face: 'north' },
+    // South-East block (facing North onto E-W Avenue)
+    { name: 'City • City Cinema', x: 17.5, z: 17.5, w: 11, d: 11, totalH: 26, towerCol: '#1e1b4b', litCol: '#fde047', signColor: '#b91c1c', face: 'north' },
+    { name: 'City • Gift Gallery', x: 33.5, z: 17.5, w: 12, d: 11, totalH: 36, towerCol: '#172554', litCol: '#bae6fd', signColor: '#1d4ed8', face: 'north' },
+  ];
+  for (const st of shopTowers) buildCityTowerWithShop(st);
+
+  // Alleyways directly between each pair of lined-up buildings (4.5m wide!)
+  populateAlley(-25.25, -23, -12, 4.5);
+  populateAlley(25.25, -23, -12, 4.5);
+  populateAlley(-25.25, 12, 23, 4.5);
+  populateAlley(25.25, 12, 23, 4.5);
+
+  // Solid Outer Perimeter Wall of Tall Lined-Up City Buildings (blocks leaving the area naturally!)
+  const addPerimBlock = (x, z, w, d, h, col, lit) => {
+    const pTex = getSkyscraperWindowTex(col, lit).clone();
+    pTex.needsUpdate = true;
+    pTex.repeat.set(Math.max(1, Math.round(w / 6)), Math.max(2, Math.round(h / 10)));
+    const pMat = sharedMat({
+      map: pTex,
+      emissiveMap: pTex,
+      emissive: '#ffffff',
+      emissiveIntensity: stageCfg.tod === 'day' ? 0.22 : 0.65,
+      roughness: 0.48,
+      metalness: 0.28,
+    });
+    villageGroup.add(makeBox(w, h, d, pMat, x, h * 0.5, z));
+    pushCustomCollider(x - w * 0.5, x + w * 0.5, z - d * 0.5, z + d * 0.5);
+  };
+  const perimCols = ['#0f172a', '#1e293b', '#1e1b4b', '#172554', '#334155'];
+  const perimLits = ['#fde68a', '#bae6fd', '#fcd34d', '#fef08a'];
+  // North & South lined-up skyline walls (blocking z = ±44)
+  for (let px = -46; px <= 46; px += 11.5) {
+    addPerimBlock(px, -45.5, 11.6, 8, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
+    addPerimBlock(px, 45.5, 11.6, 8, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
+  }
+  // West & East lined-up skyline walls (blocking x = ±46)
+  for (let pz = -36; pz <= 36; pz += 12) {
+    addPerimBlock(-46.5, pz, 8, 12.1, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
+    addPerimBlock(46.5, pz, 8, 12.1, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
+  }
+
+  // Streetlamps lining the main avenues
+  for (let p = -36; p <= 36; p += 14) {
+    if (Math.abs(p) < 10) continue;
+    for (const [lx, lz] of [[p, -9.8], [p, 9.8], [-9.8, p], [9.8, p]]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 4.6, 8), lampPoleMat);
+      pole.position.set(lx, 2.3, lz);
+      const globe = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), lampGlowMat);
+      globe.position.set(lx, 4.75, lz);
+      villageGroup.add(pole, globe);
+    }
+  }
+
+  // Cosmic Orbs in alleyways & along avenues (on top of the 8 built-in shop orbs!)
+  const extraOrbs = [
+    [-25.25, 1.35, -17.5], [25.25, 1.35, -17.5],
+    [-25.25, 1.35, 17.5], [25.25, 1.35, 17.5],
+    [0, 1.35, -22], [0, 1.35, 22], [-24, 1.35, 0], [24, 1.35, 0],
+    [0, 1.35, -34], [0, 1.35, 34],
+  ];
+  for (const [ox, oy, oz] of extraOrbs) {
+    if (orbs.length >= stageCfg.orbCount) break;
+    orbs.push(createFloatingCosmicOrb(ox, oy, oz, rng));
+  }
+  if (orbCountEl) orbCountEl.textContent = '0';
+  if (orbTotalEl) orbTotalEl.textContent = String(orbs.length);
+
+  // Abundant Snowballs across the avenues
+  for (let i = 0; i < 24; i++) {
+    const onX = i % 2 === 0;
+    const sx = onX ? (rng() - 0.5) * 74 : (rng() - 0.5) * 14;
+    const sz = onX ? (rng() - 0.5) * 14 : (rng() - 0.5) * 74;
+    if (Math.hypot(sx, sz) < 5) continue;
+    spawnSnowballPickup(sx, 1.05, sz, rng, rng() < 0.35 ? 5 : 1);
+  }
+
+  // Patrolling enemies across the downtown avenues
+  const enemySpots = [
+    [-16, 0], [16, 0], [0, -16], [0, 16], [-30, 0], [30, 0],
+    [0, -28], [0, 28], [-12, -32], [12, -32], [-12, 32], [12, 32], [20, -29],
+  ];
+  for (let r = 0; r < stageCfg.robots; r++) {
+    const [rx, rz] = enemySpots[r % enemySpots.length];
+    enemies.push(createRobotEnemy(rx, rz, rng));
+  }
+  for (let s = 0; s < stageCfg.snowmen; s++) {
+    const [sx, sz] = enemySpots[(stageCfg.robots + s) % enemySpots.length];
+    enemies.push(createSnowmanEnemy(sx, sz, rng));
+  }
+
+  scene.add(villageGroup);
+  buildingsEl.textContent = stageNum === 9 ? 'Snowy Metropolis' : 'Downtown City';
+  renderer.shadowMap.needsUpdate = true;
+  playerPos.set(-10.5, 1.65, 5.5);
+  yaw = -0.5;
+  pitch = 0.04;
+}
+
+// ---------- Stages 10 & 11: Forest Levels with Wooden Huts ----------
+function buildStage10ForestHuts(seed, rng, stageCfg) {
+  isForestHutsStage = true;
+  stageGroundY = 0.08;
+  customColliders = [];
+  customRegions = [];
+  customStairs = [];
+  customFloorZones = [];
+
+  // Rich forest floor covering the snow ground
+  const floorColor = stageCfg.tod === 'night' ? '#1f2b1c' : '#324227';
+  const forestFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(140, 140),
+    sharedMat({ color: floorColor, roughness: 0.96 })
+  );
+  forestFloor.rotation.x = -Math.PI / 2;
+  forestFloor.position.y = 0.04;
+  forestFloor.receiveShadow = true;
+  villageGroup.add(forestFloor);
+
+  const trailMat = sharedMat({ color: '#6b533b', roughness: 0.95 });
+  const logWallMat = sharedMat({ color: '#784e2e', roughness: 0.9 });
+  const trimMat = sharedMat({ color: '#452814', roughness: 0.88 });
+  const roofMat = sharedMat({ color: '#5c3317', roughness: 0.86 });
+  const hutFloorMat = sharedMat({ color: '#8c6239', roughness: 0.88 });
+  const glowWinMat = sharedMat({ color: '#fef3c7', emissive: '#f59e0b', emissiveIntensity: 1.5 });
+
+  // Central Campfire Clearing
+  const clearing = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 8.2, 0.06, 20), trailMat);
+  clearing.position.set(0, 0.05, 0);
+  villageGroup.add(clearing);
+
+  // Glowing animated campfire in the center
+  const fireRingMat = sharedMat({ color: '#64748b', roughness: 0.9 });
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), fireRingMat);
+    rock.position.set(Math.cos(a) * 0.95, 0.16, Math.sin(a) * 0.95);
+    villageGroup.add(rock);
+  }
+  const flame1 = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.35, 8), new THREE.MeshBasicMaterial({ color: '#f97316' }));
+  flame1.position.set(0, 0.72, 0);
+  const flame2 = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.95, 8), new THREE.MeshBasicMaterial({ color: '#fde047' }));
+  flame2.position.set(0, 0.62, 0);
+  villageGroup.add(flame1, flame2);
+  pushCustomCollider(-1.2, 1.2, -1.2, 1.2);
+  campfireUpdater = {
+    update(elapsed) {
+      const f = 1 + Math.sin(elapsed * 14) * 0.14;
+      flame1.scale.set(1, f, 1);
+      flame2.scale.set(1, 1 + Math.cos(elapsed * 18) * 0.18, 1);
+    },
+  };
+
+  // 6 Rustic Wooden Huts around the forest connected by dirt trails
+  const hutDefs = [
+    { name: 'Forest • Pinewood Hut', x: -24, z: -18, w: 7.4, d: 6.4, face: 'south' },
+    { name: 'Forest • Cedar Cabin', x: 24, z: -18, w: 7.4, d: 6.4, face: 'south' },
+    { name: 'Forest • Timber Lodge', x: -30, z: 8, w: 7.8, d: 6.6, face: 'east' },
+    { name: 'Forest • Mossy Hut', x: 30, z: 8, w: 7.8, d: 6.6, face: 'west' },
+    { name: 'Forest • Birch Outpost', x: -16, z: 28, w: 7.0, d: 6.2, face: 'north' },
+    { name: 'Forest • Ranger Cabin', x: 18, z: 28, w: 7.0, d: 6.2, face: 'north' },
+  ];
+
+  for (const h of hutDefs) {
+    // Dirt trail from campfire clearing to hut
+    const dx = h.x;
+    const dz = h.z;
+    const tLen = Math.hypot(dx, dz);
+    const trail = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.04, tLen), trailMat);
+    trail.position.set(dx * 0.5, 0.055, dz * 0.5);
+    trail.rotation.y = Math.atan2(dx, dz);
+    villageGroup.add(trail);
+
+    const hw = h.w * 0.5;
+    const hd = h.d * 0.5;
+    const hh = 3.2;
+
+    // Raised wooden hut floor
+    villageGroup.add(makeBox(h.w, 0.16, h.d, hutFloorMat, h.x, 0.08, h.z, false, true));
+    // Pitched rustic shingle roof
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(hw, hd) * 1.48, 2.55, 4), roofMat);
+    roof.rotation.y = Math.PI / 4;
+    roof.position.set(h.x, hh + 1.28, h.z);
+    villageGroup.add(roof);
+
+    // Build 4 walls with a wide open doorway facing the clearing
+    const sides = [
+      { side: 'north', x1: h.x - hw, z1: h.z - hd, x2: h.x + hw, z2: h.z - hd },
+      { side: 'south', x1: h.x - hw, z1: h.z + hd, x2: h.x + hw, z2: h.z + hd },
+      { side: 'west', x1: h.x - hw, z1: h.z - hd, x2: h.x - hw, z2: h.z + hd },
+      { side: 'east', x1: h.x + hw, z1: h.z - hd, x2: h.x + hw, z2: h.z + hd },
+    ];
+    for (const s of sides) {
+      const horiz = Math.abs(s.z2 - s.z1) < 0.01;
+      const sLen = Math.hypot(s.x2 - s.x1, s.z2 - s.z1);
+      const mx = (s.x1 + s.x2) * 0.5;
+      const mz = (s.z1 + s.z2) * 0.5;
+      if (s.side === h.face) {
+        const doorW = 2.4;
+        const sw = (sLen - doorW) * 0.5;
+        if (horiz) {
+          villageGroup.add(makeBox(sw, hh, 0.28, logWallMat, s.x1 + sw * 0.5, hh * 0.5, mz));
+          villageGroup.add(makeBox(sw, hh, 0.28, logWallMat, s.x2 - sw * 0.5, hh * 0.5, mz));
+          villageGroup.add(makeBox(doorW + 0.1, 0.75, 0.28, trimMat, mx, hh - 0.375, mz));
+          pushCustomCollider(s.x1, s.x1 + sw, mz - 0.14, mz + 0.14);
+          pushCustomCollider(s.x2 - sw, s.x2, mz - 0.14, mz + 0.14);
+        } else {
+          villageGroup.add(makeBox(0.28, hh, sw, logWallMat, mx, hh * 0.5, s.z1 + sw * 0.5));
+          villageGroup.add(makeBox(0.28, hh, sw, logWallMat, mx, hh * 0.5, s.z2 - sw * 0.5));
+          villageGroup.add(makeBox(0.28, 0.75, doorW + 0.1, trimMat, mx, hh - 0.375, mz));
+          pushCustomCollider(mx - 0.14, mx + 0.14, s.z1, s.z1 + sw);
+          pushCustomCollider(mx - 0.14, mx + 0.14, s.z2 - sw, s.z2);
+        }
+      } else {
+        if (horiz) {
+          villageGroup.add(makeBox(sLen, hh, 0.28, logWallMat, mx, hh * 0.5, mz));
+          villageGroup.add(makeBox(1.5, 1.0, 0.34, glowWinMat, mx, 1.75, mz));
+          pushCustomCollider(s.x1, s.x2, mz - 0.14, mz + 0.14);
+        } else {
+          villageGroup.add(makeBox(0.28, hh, sLen, logWallMat, mx, hh * 0.5, mz));
+          villageGroup.add(makeBox(0.34, 1.0, 1.5, glowWinMat, mx, 1.75, mz));
+          pushCustomCollider(mx - 0.14, mx + 0.14, s.z1, s.z2);
+        }
+      }
+    }
+
+    // Warm interior lantern & rustic table
+    const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), glowWinMat);
+    lantern.position.set(h.x, hh - 0.45, h.z);
+    villageGroup.add(lantern);
+    customRegions.push({ name: h.name, x1: h.x - hw, z1: h.z - hd, x2: h.x + hw, z2: h.z + hd, color: '#784e2e' });
+    orbs.push(createFloatingCosmicOrb(h.x, 1.35, h.z, rng));
+  }
+
+  // Dense instanced pine & woodland forest surrounding huts and trails
+  const treeCoords = [];
+  for (let i = 0; i < 250; i++) {
+    const tx = (rng() - 0.5) * 120;
+    const tz = (rng() - 0.5) * 108;
+    if (Math.hypot(tx, tz) < 8.5 || Math.hypot(tx, tz - 9.5) < 4.8) continue;
+    let blocked = false;
+    for (const h of hutDefs) {
+      if (Math.abs(tx - h.x) < h.w * 0.5 + 3.2 && Math.abs(tz - h.z) < h.d * 0.5 + 3.2) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) treeCoords.push([tx, tz, 0.9 + rng() * 0.95]);
+  }
+  const dummy = new THREE.Object3D();
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 2.2, 7);
+  const cone1Geo = new THREE.ConeGeometry(1.75, 3.8, 7);
+  const cone2Geo = new THREE.ConeGeometry(1.2, 2.9, 7);
+  const trunkMat = sharedMat({ color: '#452c1e', roughness: 0.92 });
+  const pineMat = sharedMat({ color: '#1b4332', roughness: 0.88 });
+  const pine2Mat = sharedMat({ color: '#2d5a3b', roughness: 0.88 });
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCoords.length);
+  const c1 = new THREE.InstancedMesh(cone1Geo, pineMat, treeCoords.length);
+  const c2 = new THREE.InstancedMesh(cone2Geo, pine2Mat, treeCoords.length);
+  treeCoords.forEach(([tx, tz, sc], i) => {
+    dummy.rotation.set(0, i * 0.5, 0);
+    dummy.scale.setScalar(sc);
+    dummy.position.set(tx, 1.1 * sc, tz);
+    dummy.updateMatrix();
+    trunks.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(tx, 3.2 * sc, tz);
+    dummy.updateMatrix();
+    c1.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(tx, 5.2 * sc, tz);
+    dummy.updateMatrix();
+    c2.setMatrixAt(i, dummy.matrix);
+  });
+  trunks.instanceMatrix.needsUpdate = true;
+  c1.instanceMatrix.needsUpdate = true;
+  c2.instanceMatrix.needsUpdate = true;
+  villageGroup.add(trunks, c1, c2);
+
+  // Forest clearing orbs to reach stageCfg.orbCount
+  const extraOrbs = [
+    [-12, 1.35, -9], [12, 1.35, -9], [-15, 1.35, 4], [15, 1.35, 4],
+    [-8, 1.35, 14], [9, 1.35, 14], [0, 1.35, -26], [0, 1.35, 32],
+    [-38, 1.35, -14], [38, 1.35, -14],
+  ];
+  for (const [ox, oy, oz] of extraOrbs) {
+    if (orbs.length >= stageCfg.orbCount) break;
+    orbs.push(createFloatingCosmicOrb(ox, oy, oz, rng));
+  }
+  if (orbCountEl) orbCountEl.textContent = '0';
+  if (orbTotalEl) orbTotalEl.textContent = String(orbs.length);
+
+  // Abundant Snowballs along forest paths
+  for (let i = 0; i < 24; i++) {
+    const sx = (rng() - 0.5) * 66;
+    const sz = (rng() - 0.5) * 58;
+    if (Math.hypot(sx, sz) < 4) continue;
+    spawnSnowballPickup(sx, 1.0, sz, rng, rng() < 0.35 ? 5 : 1);
+  }
+
+  // Enemies patrolling the forest clearings
+  const enemySpots = [
+    [-14, -10], [14, -10], [-18, 12], [18, 12], [0, -20],
+    [-10, 20], [12, 20], [-26, -6], [26, -6], [0, 26], [26, 20], [-26, 20], [0, -30],
+  ];
+  for (let r = 0; r < stageCfg.robots; r++) {
+    const [rx, rz] = enemySpots[r % enemySpots.length];
+    enemies.push(createRobotEnemy(rx, rz, rng));
+  }
+  for (let s = 0; s < stageCfg.snowmen; s++) {
+    const [sx, sz] = enemySpots[(stageCfg.robots + s) % enemySpots.length];
+    enemies.push(createSnowmanEnemy(sx, sz, rng));
+  }
+
+  scene.add(villageGroup);
+  buildingsEl.textContent = stageNum === 11 ? 'Misty Forest Huts' : 'Woodland Huts';
+  renderer.shadowMap.needsUpdate = true;
+  playerPos.set(0, 1.65, 9.5);
+  yaw = 0.0;
+  pitch = 0.0;
+}
+
+// ---------- Stages 12 & 13: Grand Hotel Lobby & Upper Conference Level ----------
+function buildStage12Hotel(seed, rng, stageCfg) {
+  isHotelStage = true;
+  stageGroundY = 0.08;
+  customUpperFloorY = 4.6;
+  customColliders = [];
+  customRegions = [];
+  customStairs = [];
+  customFloorZones = [];
+
+  const LOBBY_HW = 22;
+  const LOBBY_HD = 18;
+  const TOTAL_H = 9.8;
+  const UP_Y = customUpperFloorY;
+
+  const marbleMat = sharedMat({ color: '#e2e8f0', roughness: 0.25, metalness: 0.1 });
+  const carpetMat = sharedMat({ color: '#7f1d1d', roughness: 0.92 });
+  const wallMat = sharedMat({ color: '#f1f5f9', roughness: 0.88 });
+  const woodMat = sharedMat({ color: '#5c3317', roughness: 0.7 });
+  const brassMat = sharedMat({ color: '#d4af37', metalness: 0.78, roughness: 0.28 });
+  const ceilMat = sharedMat({ color: '#cbd5e1', emissive: '#334155', emissiveIntensity: 0.35, roughness: 0.85 });
+  const glassMat = sharedMat({ color: '#dbeafe', transparent: true, opacity: 0.22, roughness: 0.08 });
+  const glowMat = sharedMat({ color: '#fef9c3', emissive: '#fde047', emissiveIntensity: 1.75 });
+  const screenMat = sharedMat({ color: '#0ea5e9', emissive: '#0284c7', emissiveIntensity: 1.2 });
+
+  // Ground-floor polished marble lobby & red runner carpet
+  villageGroup.add(makeBox(LOBBY_HW * 2, 0.16, LOBBY_HD * 2, marbleMat, 0, 0, 0, false, true));
+  villageGroup.add(makeBox(6.8, 0.04, 16, carpetMat, 0, 0.095, 8.5));
+  // Grand atrium ceiling
+  villageGroup.add(makeBox(LOBBY_HW * 2 + 0.6, 0.28, LOBBY_HD * 2 + 0.6, ceilMat, 0, TOTAL_H, 0));
+
+  // Outer atrium walls with panoramic front windows overlooking winter scene
+  // Back wall (z = -LOBBY_HD) has a grand double door leading to the First-Floor Grand Conference Hall!
+  const winOpts = (w) => ({ windowWidth: w, windowBottom: 1.1, windowTop: 7.4, frameMat: brassMat, glassMat });
+  addFactoryWall(villageGroup, -LOBBY_HW, LOBBY_HD, LOBBY_HW, LOBBY_HD, TOTAL_H, wallMat, winOpts(30));
+  addFactoryWall(villageGroup, -LOBBY_HW, -LOBBY_HD, -LOBBY_HW, LOBBY_HD, TOTAL_H, wallMat, winOpts(18));
+  addFactoryWall(villageGroup, LOBBY_HW, -LOBBY_HD, LOBBY_HW, LOBBY_HD, TOTAL_H, wallMat, winOpts(18));
+  factoryColliders = [];
+
+  // North lobby wall split for the wide Double Doorway (4.4m wide, 3.6m tall) behind the staircase!
+  const ddHalfW = 2.2;
+  const sideWallW = LOBBY_HW - ddHalfW;
+  villageGroup.add(makeBox(sideWallW, TOTAL_H, 0.34, wallMat, -LOBBY_HW + sideWallW * 0.5, TOTAL_H * 0.5, -LOBBY_HD));
+  villageGroup.add(makeBox(sideWallW, TOTAL_H, 0.34, wallMat, LOBBY_HW - sideWallW * 0.5, TOTAL_H * 0.5, -LOBBY_HD));
+  villageGroup.add(makeBox(ddHalfW * 2 + 0.1, TOTAL_H - 3.6, 0.34, wallMat, 0, 3.6 + (TOTAL_H - 3.6) * 0.5, -LOBBY_HD));
+  pushCustomCollider(-LOBBY_HW, -ddHalfW, -LOBBY_HD - 0.18, -LOBBY_HD + 0.18, 'down');
+  pushCustomCollider(ddHalfW, LOBBY_HW, -LOBBY_HD - 0.18, -LOBBY_HD + 0.18, 'down');
+  pushCustomCollider(-LOBBY_HW, LOBBY_HW, -LOBBY_HD - 0.18, -LOBBY_HD + 0.18, 'up');
+
+  // Grand propped-open mahogany & brass double doors framing the entrance
+  for (const side of [-1, 1]) {
+    const doorPivot = new THREE.Group();
+    doorPivot.position.set(side * ddHalfW, 0.08, -LOBBY_HD);
+    doorPivot.rotation.y = side * -1.15; // swung open cleanly into the Grand Conference Hall!
+    const leaf = makeBox(ddHalfW - 0.05, 3.55, 0.14, woodMat, -side * (ddHalfW * 0.5), 1.775, 0);
+    const handle = makeBox(0.08, 0.5, 0.22, brassMat, -side * (ddHalfW - 0.32), 1.35, 0);
+    doorPivot.add(leaf, handle);
+    villageGroup.add(doorPivot);
+  }
+  const hallSignTex = createSignTexture('GRAND CONFERENCE HALL', '#451a03', '#fef9c3', '#d4af37');
+  const hallSign = new THREE.Mesh(
+    new THREE.BoxGeometry(5.8, 0.85, 0.14),
+    new THREE.MeshBasicMaterial({ map: hallSignTex })
+  );
+  hallSign.position.set(0, 4.15, -LOBBY_HD + 0.26);
+  villageGroup.add(hallSign);
+
+  // ---------- First-Floor Grand Conference Hall (behind the staircase, z: -42 .. -18) ----------
+  const HALL_HW = 18;
+  const HALL_Z1 = -42;
+  const HALL_Z2 = -LOBBY_HD;
+  const HALL_H = 4.4;
+  const hallD = HALL_Z2 - HALL_Z1;
+  const hallMidZ = (HALL_Z1 + HALL_Z2) * 0.5;
+  const linenMat = sharedMat({ color: '#f8fafc', roughness: 0.82 });
+  const silverMat = sharedMat({ color: '#e2e8f0', metalness: 0.85, roughness: 0.2 });
+
+  // Banquet carpet floor & coffered ceiling
+  villageGroup.add(makeBox(HALL_HW * 2, 0.16, hallD, carpetMat, 0, 0, hallMidZ, false, true));
+  villageGroup.add(makeBox(HALL_HW * 2 + 0.4, 0.24, hallD + 0.4, ceilMat, 0, HALL_H, hallMidZ));
+  // Perimeter walls of the Grand Conference Hall
+  villageGroup.add(makeBox(HALL_HW * 2, HALL_H, 0.34, wallMat, 0, HALL_H * 0.5, HALL_Z1));
+  villageGroup.add(makeBox(0.34, HALL_H, hallD, wallMat, -HALL_HW, HALL_H * 0.5, hallMidZ));
+  villageGroup.add(makeBox(0.34, HALL_H, hallD, wallMat, HALL_HW, HALL_H * 0.5, hallMidZ));
+  pushCustomCollider(-HALL_HW, HALL_HW, HALL_Z1 - 0.18, HALL_Z1 + 0.18, 'down');
+  pushCustomCollider(-HALL_HW - 0.18, -HALL_HW + 0.18, HALL_Z1, HALL_Z2, 'down');
+  pushCustomCollider(HALL_HW - 0.18, HALL_HW + 0.18, HALL_Z1, HALL_Z2, 'down');
+
+  // Ceiling light fixtures across the banquet hall
+  for (const lx of [-10, 0, 10]) {
+    for (const lz of [-24, -34]) {
+      const fixture = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.12, 12), glowMat);
+      fixture.position.set(lx, HALL_H - 0.18, lz);
+      villageGroup.add(fixture);
+    }
+  }
+
+  // Raised Presentation Stage & Giant Projector Screen at far north end
+  villageGroup.add(makeBox(12.4, 0.55, 4.4, woodMat, 0, 0.35, -39.2));
+  villageGroup.add(makeBox(0.95, 1.15, 0.65, woodMat, 0, 1.18, -37.8)); // Speaker lectern
+  pushCustomCollider(-6.2, 6.2, -41.4, -37.0, 'down');
+
+  const projTex = createProjectorScreenTexture();
+  const projScreen = new THREE.Mesh(
+    new THREE.BoxGeometry(11.2, 3.45, 0.16),
+    new THREE.MeshBasicMaterial({ map: projTex })
+  );
+  projScreen.position.set(0, 2.55, -41.68);
+  villageGroup.add(projScreen);
+  villageGroup.add(makeBox(11.5, 3.7, 0.1, brassMat, 0, 2.55, -41.76));
+
+  // Rows of Banquet / Conference Tables with white tablecloths & chairs
+  const tableRows = [-25.2, -31.8];
+  const tableCols = [-6.2, 6.2];
+  for (const tz of tableRows) {
+    for (const tx of tableCols) {
+      villageGroup.add(makeBox(5.2, 0.82, 2.1, linenMat, tx, 0.49, tz));
+      villageGroup.add(makeBox(5.3, 0.08, 2.2, woodMat, tx, 0.92, tz));
+      pushCustomCollider(tx - 2.65, tx + 2.65, tz - 1.1, tz + 1.1, 'down');
+      // Simple chair backs along both sides facing the stage
+      for (const cxOff of [-1.8, 0, 1.8]) {
+        villageGroup.add(makeBox(0.55, 0.92, 0.12, woodMat, tx + cxOff, 0.54, tz + 1.48));
+      }
+    }
+  }
+
+  // Buffet Stations along both West & East walls (linen tables + shiny silver chafing dishes!)
+  for (const side of [-1, 1]) {
+    const bx = side * 15.2;
+    for (const bz of [-25.5, -33.5]) {
+      villageGroup.add(makeBox(1.85, 0.94, 5.4, linenMat, bx, 0.55, bz));
+      // Shiny silver chafing dishes along the buffet top
+      for (const dz of [-1.7, 0, 1.7]) {
+        const dish = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.34, 1.1), silverMat);
+        dish.position.set(bx, 1.18, bz + dz);
+        villageGroup.add(dish);
+      }
+      // Overhead buffet heat-lamp canopy
+      villageGroup.add(makeBox(1.4, 0.12, 5.0, brassMat, bx, 2.35, bz));
+      pushCustomCollider(bx - 1.0, bx + 1.0, bz - 2.8, bz + 2.8, 'down');
+    }
+  }
+  orbs.push(createFloatingCosmicOrb(0, 1.45, -28.5, rng));
+  orbs.push(createFloatingCosmicOrb(-11.5, 1.35, -37.5, rng));
+  spawnSnowballPickup(11.5, 1.0, -37.5, rng, 5);
+  customRegions.push({ name: 'Hotel • Grand Conference Hall', x1: -HALL_HW, z1: HALL_Z1, x2: HALL_HW, z2: HALL_Z2, floor: 'down', color: '#7f1d1d' });
+
+  // Giant Grand Center Stairway (6.0m wide carpeted staircase!)
+  const stairHalfW = 3.0;
+  const stairStartZ = 3.5;
+  const stairEndZ = -4.5;
+  const stepCount = 16;
+  for (let s = 0; s < stepCount; s++) {
+    const t = (s + 0.5) / stepCount;
+    const sz = stairStartZ + (stairEndZ - stairStartZ) * t;
+    const sy = 0.08 + (UP_Y - 0.08) * ((s + 1) / stepCount);
+    villageGroup.add(makeBox(stairHalfW * 2, sy, (Math.abs(stairEndZ - stairStartZ) / stepCount) + 0.08, carpetMat, 0, sy * 0.5, sz));
+  }
+  // Brass side railings along the grand stairway
+  for (const side of [-1, 1]) {
+    addSlopedRail(villageGroup, side * (stairHalfW + 0.1), 0.08, stairStartZ, side * (stairHalfW + 0.1), UP_Y, stairEndZ, {
+      rail: brassMat,
+      cap: woodMat,
+    });
+  }
+  customStairs.push({ minX: -stairHalfW - 0.1, maxX: stairHalfW + 0.1, startZ: stairStartZ, endZ: stairEndZ, startY: 0.08, endY: UP_Y });
+
+  // Upper Mezzanine Floor Slab (spans back north gallery)
+  const mezBackDepth = LOBBY_HD - 4.5;
+  villageGroup.add(makeBox(LOBBY_HW * 2, 0.24, mezBackDepth, marbleMat, 0, UP_Y - 0.12, -LOBBY_HD + mezBackDepth * 0.5));
+  // Mezzanine front balustrade railing (leaving 6.0m grand stair opening at center!)
+  for (const [rx1, rx2] of [[-LOBBY_HW + 0.2, -stairHalfW - 0.1], [stairHalfW + 0.1, LOBBY_HW - 0.2]]) {
+    const rLen = rx2 - rx1;
+    const rMid = (rx1 + rx2) * 0.5;
+    villageGroup.add(makeBox(rLen, 0.95, 0.16, brassMat, rMid, UP_Y + 0.48, -4.55));
+    villageGroup.add(makeBox(rLen, 0.1, 0.24, woodMat, rMid, UP_Y + 1.0, -4.55));
+    pushCustomCollider(rx1, rx2, -4.65, -4.45, 'up');
+  }
+  // Ground-floor reception desk & lobby Christmas tree
+  villageGroup.add(makeBox(7.2, 1.15, 1.4, woodMat, -12.0, 0.65, 6.5));
+  villageGroup.add(makeBox(7.4, 0.1, 1.6, brassMat, -12.0, 1.24, 6.5));
+  pushCustomCollider(-15.7, -8.3, 5.7, 7.3, 'down');
+  queueTree(villageGroup, 13.5, 0.08, 7.5, createRNG(Math.floor(rng() * 1e9)), selectedDetail, 1.35, 55);
+  pushCustomCollider(11.6, 15.4, 5.6, 9.4, 'down');
+
+  // Grand Atrium Chandelier
+  const chanGroup = new THREE.Group();
+  chanGroup.position.set(0, TOTAL_H - 1.8, 1.0);
+  const cRing1 = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.12, 10, 24), brassMat);
+  cRing1.rotation.x = Math.PI / 2;
+  const cRing2 = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.1, 10, 20), brassMat);
+  cRing2.rotation.x = Math.PI / 2;
+  cRing2.position.y = -0.65;
+  chanGroup.add(cRing1, cRing2);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), glowMat);
+    bulb.position.set(Math.cos(a) * 2.6, 0.15, Math.sin(a) * 2.6);
+    chanGroup.add(bulb);
+  }
+  villageGroup.add(chanGroup);
+
+  // 4 Upper-Level Conference Rooms along the Mezzanine Gallery!
+  const confDefs = [
+    { name: 'Hotel • West Strategy Room', x1: -21.6, x2: -11.4, z1: -17.6, z2: -8.6 },
+    { name: 'Hotel • NW Boardroom', x1: -10.6, x2: -0.6, z1: -17.6, z2: -8.6 },
+    { name: 'Hotel • NE Summit Hall', x1: 0.6, x2: 10.6, z1: -17.6, z2: -8.6 },
+    { name: 'Hotel • East Keynote Room', x1: 11.4, x2: 21.6, z1: -17.6, z2: -8.6 },
+  ];
+  for (const cr of confDefs) {
+    const cw = cr.x2 - cr.x1;
+    const cd = cr.z2 - cr.z1;
+    const cx = (cr.x1 + cr.x2) * 0.5;
+    const cz = (cr.z1 + cr.z2) * 0.5;
+    const rh = TOTAL_H - UP_Y - 0.15;
+
+    // Conference divider walls on mezzanine (floor === 'up')
+    villageGroup.add(makeBox(0.24, rh, cd, wallMat, cr.x1, UP_Y + rh * 0.5, cz));
+    villageGroup.add(makeBox(0.24, rh, cd, wallMat, cr.x2, UP_Y + rh * 0.5, cz));
+    pushCustomCollider(cr.x1 - 0.12, cr.x1 + 0.12, cr.z1, cr.z2, 'up');
+    pushCustomCollider(cr.x2 - 0.12, cr.x2 + 0.12, cr.z1, cr.z2, 'up');
+
+    // Front wall with wide 3.2m doorway onto the mezzanine hall
+    const sw = (cw - 3.2) * 0.5;
+    villageGroup.add(makeBox(sw, rh, 0.24, wallMat, cr.x1 + sw * 0.5, UP_Y + rh * 0.5, cr.z2));
+    villageGroup.add(makeBox(sw, rh, 0.24, wallMat, cr.x2 - sw * 0.5, UP_Y + rh * 0.5, cr.z2));
+    pushCustomCollider(cr.x1, cr.x1 + sw, cr.z2 - 0.12, cr.z2 + 0.12, 'up');
+    pushCustomCollider(cr.x2 - sw, cr.x2, cr.z2 - 0.12, cr.z2 + 0.12, 'up');
+
+    // Long conference table + glowing presentation screen on back wall
+    villageGroup.add(makeBox(4.8, 0.82, 2.0, woodMat, cx, UP_Y + 0.41, cz));
+    villageGroup.add(makeBox(4.4, 2.0, 0.12, screenMat, cx, UP_Y + 2.4, cr.z1 + 0.25));
+    pushCustomCollider(cx - 2.4, cx + 2.4, cz - 1.0, cz + 1.0, 'up');
+
+    customRegions.push({ name: cr.name, x1: cr.x1, z1: cr.z1, x2: cr.x2, z2: cr.z2, floor: 'up', color: '#4f46e5' });
+    orbs.push(createFloatingCosmicOrb(cx, UP_Y + 1.5, cz + 2.4, rng));
+    orbs.push(createFloatingCosmicOrb(cx - 2.6, UP_Y + 1.35, cz - 2.4, rng));
+  }
+
+  // Remaining Cosmic Orbs in the Grand Lobby & Mezzanine Hall
+  const hotelOrbs = [
+    [-16, 1.35, 11], [16, 1.35, 11], [-16, 1.35, -10], [16, 1.35, -10],
+    [-8, 1.35, 0], [8, 1.35, 0], [-14, UP_Y + 1.35, -6.5], [14, UP_Y + 1.35, -6.5],
+  ];
+  for (const [ox, oy, oz] of hotelOrbs) {
+    if (orbs.length >= stageCfg.orbCount) break;
+    orbs.push(createFloatingCosmicOrb(ox, oy, oz, rng));
+  }
+  if (orbCountEl) orbCountEl.textContent = '0';
+  if (orbTotalEl) orbTotalEl.textContent = String(orbs.length);
+
+  // Abundant Snowballs in Lobby & Mezzanine
+  const sbSpots = [
+    [-6, 1.0, 10], [6, 1.0, 10], [-12, 1.0, 0], [12, 1.0, 0],
+    [-8, 1.0, -8], [8, 1.0, -8], [0, UP_Y + 1.0, -6.5],
+    [-10, UP_Y + 1.0, -6.5], [10, UP_Y + 1.0, -6.5],
+  ];
+  for (const [sx, sy, sz] of sbSpots) {
+    spawnSnowballPickup(sx, sy, sz, rng, rng() < 0.35 ? 5 : 1);
+  }
+
+  // Enemies patrolling the Grand Lobby floor
+  const enemySpots = [
+    [-14, 0], [14, 0], [-12, -10], [12, -10], [-6, -12], [6, -12], [0, -10], [-16, 2], [16, 2],
+  ];
+  for (let r = 0; r < stageCfg.robots; r++) {
+    const [rx, rz] = enemySpots[r % enemySpots.length];
+    enemies.push(createRobotEnemy(rx, rz, rng));
+  }
+  for (let s = 0; s < stageCfg.snowmen; s++) {
+    const [sx, sz] = enemySpots[(stageCfg.robots + s) % enemySpots.length];
+    enemies.push(createSnowmanEnemy(sx, sz, rng));
+  }
+
+  // Define ground-floor lobby region & mezzanine for minimap
+  customRegions.push({ name: 'Hotel • Mezzanine Gallery', x1: -LOBBY_HW, z1: -LOBBY_HD, x2: LOBBY_HW, z2: -4.5, floor: 'up', color: '#334155' });
+  customRegions.push({ name: 'Hotel • Grand Lobby', x1: -LOBBY_HW, z1: -LOBBY_HD, x2: LOBBY_HW, z2: LOBBY_HD, floor: 'down', color: '#475569' });
+
+  scene.add(villageGroup);
+  buildingsEl.textContent = 'Grand Holiday Hotel';
+  renderer.shadowMap.needsUpdate = true;
+
+  // Spawn player at the front lobby entrance facing the giant center stairway!
+  playerPos.set(0, 1.65, 13.5);
+  yaw = 0.0;
+  pitch = 0.05;
 }
 
 // ---------- Build Village Environment (Streets, Plaza, Lamp Posts, Trees) ----------
@@ -4354,12 +5723,23 @@ function buildVillage(seed) {
   explosions = [];
   activePortal = null;
   fountainUpdater = null;
+  giftBoxes = [];
+  gemPickups = [];
   isBoardwalkStage = false;
   isFactoryStage = false;
+  isCityStage = false;
+  isForestHutsStage = false;
+  isHotelStage = false;
   factoryColliders = [];
   factoryRooms = [];
   factoryConveyors = [];
   factoryUpdater = null;
+  customColliders = [];
+  customRegions = [];
+  customStairs = [];
+  customUpperFloorY = 0;
+  customFloorZones = [];
+  campfireUpdater = null;
   stageGroundY = 0.08;
   boardwalkWalkables = [];
   boardwalkObstacles = [];
@@ -4386,10 +5766,27 @@ function buildVillage(seed) {
 
   if (stageCfg.layout === 'boardwalk') {
     buildStage04Boardwalk(seed, rng, stageCfg);
+    spawnStageGiftBoxes('boardwalk', rng);
     return;
   }
   if (stageCfg.layout === 'factory') {
     buildStage06Factory(seed, rng, stageCfg);
+    spawnStageGiftBoxes('factory', rng);
+    return;
+  }
+  if (stageCfg.layout === 'city') {
+    buildStage08City(seed, rng, stageCfg);
+    spawnStageGiftBoxes('city', rng);
+    return;
+  }
+  if (stageCfg.layout === 'forest-huts') {
+    buildStage10ForestHuts(seed, rng, stageCfg);
+    spawnStageGiftBoxes('forest-huts', rng);
+    return;
+  }
+  if (stageCfg.layout === 'hotel') {
+    buildStage12Hotel(seed, rng, stageCfg);
+    spawnStageGiftBoxes('hotel', rng);
     return;
   }
 
@@ -4627,6 +6024,7 @@ function buildVillage(seed) {
   }
 
   scene.add(villageGroup);
+  spawnStageGiftBoxes('village', rng);
   buildingsEl.textContent = `${buildings.length} buildings`;
 
   // Pre-compute each door's world position once (used every frame for the interaction prompt)
@@ -4662,6 +6060,25 @@ function worldToLocal(b, wx, wz) {
 }
 
 function isEnemyBlocked(nx, nz) {
+  if (isCityStage || isForestHutsStage) {
+    if (Math.abs(nx) > 52 || Math.abs(nz) > 48) return true;
+    for (const c of customColliders) {
+      if (nx > c.minX - 0.55 && nx < c.maxX + 0.55 && nz > c.minZ - 0.55 && nz < c.maxZ + 0.55) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (isHotelStage) {
+    if (Math.abs(nx) > 21.0 || nz > 17.0 || nz < -41.0) return true;
+    for (const c of customColliders) {
+      if (c.floor === 'up') continue;
+      if (nx > c.minX - 0.55 && nx < c.maxX + 0.55 && nz > c.minZ - 0.55 && nz < c.maxZ + 0.55) {
+        return true;
+      }
+    }
+    return false;
+  }
   if (isFactoryStage) {
     if (nx < -31.4 || nx > 36.4 || nz < -23.4 || nz > 23.4) return true;
     for (const c of factoryColliders) {
@@ -4701,6 +6118,18 @@ function isEnemyBlocked(nx, nz) {
 }
 
 function getFloorHeightAt(wx, wz, currentFootY) {
+  if (isHotelStage) {
+    for (const st of customStairs) {
+      if (wx >= st.minX && wx <= st.maxX && wz >= Math.min(st.startZ, st.endZ) && wz <= Math.max(st.startZ, st.endZ)) {
+        const t = THREE.MathUtils.clamp((wz - st.startZ) / (st.endZ - st.startZ), 0, 1);
+        return st.startY + (st.endY - st.startY) * t;
+      }
+    }
+    if (currentFootY > 2.2 && wz <= -4.3) {
+      return customUpperFloorY;
+    }
+    return 0.08;
+  }
   if (isBoardwalkStage) {
     return getBoardwalkFloorY(wx, wz, currentFootY);
   }
@@ -4727,6 +6156,44 @@ function getFloorHeightAt(wx, wz, currentFootY) {
 }
 
 function isBlocked(nx, nz) {
+  // Unopened floating gift boxes are solid — you cannot walk through them!
+  for (const gb of giftBoxes) {
+    if (gb.opened || gb.removed) continue;
+    if (Math.hypot(nx - gb.x, nz - gb.z) < gb.radius + PLAYER_RADIUS) {
+      return true;
+    }
+  }
+  if (isCityStage || isForestHutsStage) {
+    if (Math.abs(nx) > 54 || Math.abs(nz) > 50) return true;
+    for (const c of customColliders) {
+      if (
+        nx > c.minX - PLAYER_RADIUS &&
+        nx < c.maxX + PLAYER_RADIUS &&
+        nz > c.minZ - PLAYER_RADIUS &&
+        nz < c.maxZ + PLAYER_RADIUS
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (isHotelStage) {
+    const isUp = (playerPos.y - 1.65) > 2.2;
+    if (Math.abs(nx) > 21.4 || nz > 17.4 || (isUp ? nz < -17.4 : nz < -41.4)) return true;
+    for (const c of customColliders) {
+      if (c.floor === 'up' && !isUp) continue;
+      if (c.floor === 'down' && isUp) continue;
+      if (
+        nx > c.minX - PLAYER_RADIUS &&
+        nx < c.maxX + PLAYER_RADIUS &&
+        nz > c.minZ - PLAYER_RADIUS &&
+        nz < c.maxZ + PLAYER_RADIUS
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
   if (isFactoryStage) {
     if (nx < -31.6 || nx > 36.6 || nz < -23.6 || nz > 23.6) return true;
     for (const c of factoryColliders) {
@@ -4784,6 +6251,19 @@ function isBlocked(nx, nz) {
 }
 
 function getCurrentLocationLabel() {
+  if (isCityStage || isForestHutsStage || isHotelStage) {
+    const px = playerPos.x;
+    const pz = playerPos.z;
+    const isUp = isHotelStage && (playerPos.y - 1.65) > 2.2;
+    for (const r of customRegions) {
+      if (r.floor === 'up' && !isUp) continue;
+      if (r.floor === 'down' && isUp) continue;
+      if (px >= r.x1 && px <= r.x2 && pz >= r.z1 && pz <= r.z2) return r.name;
+    }
+    if (isCityStage) return 'City • Downtown Avenue';
+    if (isForestHutsStage) return 'Forest • Woodland Trail';
+    return 'Hotel • Grand Lobby';
+  }
   if (isFactoryStage) {
     const px = playerPos.x;
     const pz = playerPos.z;
@@ -4827,7 +6307,56 @@ function renderMinimap() {
   const toY = (wz) => ch / 2 + wz * scaleZ;
 
   mapCtx.clearRect(0, 0, cw, ch);
-  if (isFactoryStage) {
+  if (isCityStage) {
+    mapCtx.fillStyle = '#111827';
+    mapCtx.fillRect(0, 0, cw, ch);
+    mapCtx.fillStyle = '#334155';
+    mapCtx.fillRect(toX(-50), toY(-9), 100 * scaleX, 18 * scaleZ);
+    mapCtx.fillRect(toX(-9), toY(-50), 18 * scaleX, 100 * scaleZ);
+    for (const r of customRegions) {
+      mapCtx.fillStyle = r.color || '#0f766e';
+      mapCtx.fillRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+    }
+    mapCtx.fillStyle = '#22c55e';
+    mapCtx.beginPath();
+    mapCtx.arc(toX(0), toY(0), 3.6, 0, Math.PI * 2);
+    mapCtx.fill();
+  } else if (isForestHutsStage) {
+    mapCtx.fillStyle = '#142416';
+    mapCtx.fillRect(0, 0, cw, ch);
+    mapCtx.fillStyle = '#5c442c';
+    mapCtx.beginPath();
+    mapCtx.arc(toX(0), toY(0), 7 * scaleX, 0, Math.PI * 2);
+    mapCtx.fill();
+    for (const r of customRegions) {
+      mapCtx.fillStyle = r.color || '#784e2e';
+      mapCtx.strokeStyle = '#fbbf24';
+      mapCtx.lineWidth = 1;
+      mapCtx.fillRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+      mapCtx.strokeRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+    }
+  } else if (isHotelStage) {
+    mapCtx.fillStyle = '#1e293b';
+    mapCtx.fillRect(0, 0, cw, ch);
+    // First-floor Grand Conference Hall behind the staircase
+    mapCtx.fillStyle = '#7f1d1d';
+    mapCtx.fillRect(toX(-18), toY(-42), 36 * scaleX, 24 * scaleZ);
+    // Main lobby
+    mapCtx.fillStyle = '#475569';
+    mapCtx.fillRect(toX(-22), toY(-18), 44 * scaleX, 36 * scaleZ);
+    // Giant red stairway
+    mapCtx.fillStyle = '#991b1b';
+    mapCtx.fillRect(toX(-3), toY(-4.5), 6 * scaleX, 8 * scaleZ);
+    for (const r of customRegions) {
+      if (r.floor === 'up') {
+        mapCtx.fillStyle = r.color || '#4f46e5';
+        mapCtx.strokeStyle = 'rgba(255,255,255,0.35)';
+        mapCtx.lineWidth = 1;
+        mapCtx.fillRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+        mapCtx.strokeRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+      }
+    }
+  } else if (isFactoryStage) {
     mapCtx.fillStyle = '#0f1f18';
     mapCtx.fillRect(0, 0, cw, ch);
     for (const r of factoryRooms) {
@@ -5048,12 +6577,14 @@ if (retryBtn) {
     invincibilityTimer = 0;
     isGameOver = false;
     snowballAmmo = 0;
+    gemCount = 0;
     stageNum = stageSelectEl ? Number(stageSelectEl.value) || 1 : 1;
     totalOrbsCollectedRun = 0;
     if (damageVignetteEl) damageVignetteEl.classList.remove('pulsing');
     if (gameOverEl) gameOverEl.classList.add('hidden');
     updateHeartsUI();
     updateAmmoUI();
+    updateGemsUI();
     currentSeed = Math.floor(Math.random() * 900000) + 100000;
     buildVillage(currentSeed);
     engageMouseLook();
@@ -5322,9 +6853,14 @@ function animate() {
     fountainUpdater.update(elapsed, dt);
   }
 
-  // Animate Stage 06 moving factory conveyor belts & parts
+  // Animate Stage 06/07 moving factory conveyor belts & parts
   if (factoryUpdater && factoryUpdater.update) {
     factoryUpdater.update(elapsed, dt);
+  }
+
+  // Animate Stage 10/11 forest campfire flames
+  if (campfireUpdater && campfireUpdater.update) {
+    campfireUpdater.update(elapsed, dt);
   }
 
   // Animate & collect floating Cosmic Orbs
@@ -5463,9 +6999,100 @@ function animate() {
         }
       }
     }
+    // Check thrown snowball hits against floating Gift Boxes!
+    if (!remove) {
+      for (const gb of giftBoxes) {
+        if (gb.opened || gb.removed) continue;
+        const d = Math.hypot(p.mesh.position.x - gb.x, p.mesh.position.z - gb.z);
+        const midY = gb.group.position.y + gb.h * 0.5;
+        if (d < gb.radius + 0.35 && Math.abs(p.mesh.position.y - midY) < gb.h * 0.65 + 0.35) {
+          openGiftBox(gb);
+          remove = true;
+          break;
+        }
+      }
+    }
     if (remove) {
       villageGroup.remove(p.mesh);
       projectiles.splice(i, 1);
+    }
+  }
+
+  // Animate floating Gift Boxes (bob/rotate when closed; lid tumble & fade when opened)
+  for (const gb of giftBoxes) {
+    if (gb.removed) continue;
+    if (!gb.opened) {
+      gb.group.position.y = gb.baseY + Math.sin(elapsed * 2.2 + gb.phase) * 0.14;
+      gb.group.rotation.y = elapsed * 0.55 + gb.phase;
+    } else {
+      gb.openAge += dt;
+      gb.lidVy -= 11.2 * dt;
+      gb.lidGroup.position.x += gb.lidVx * dt;
+      gb.lidGroup.position.y += gb.lidVy * dt;
+      gb.lidGroup.position.z += gb.lidVz * dt;
+      gb.lidGroup.rotation.x += gb.lidSpinX * dt;
+      gb.lidGroup.rotation.z += gb.lidSpinZ * dt;
+      const floorLocal = stageGroundY - gb.group.position.y + 0.08;
+      if (gb.lidGroup.position.y < floorLocal) {
+        gb.lidGroup.position.y = floorLocal;
+        gb.lidVy = Math.abs(gb.lidVy) * 0.35;
+        gb.lidVx *= 0.7;
+        gb.lidVz *= 0.7;
+        gb.lidSpinX *= 0.65;
+        gb.lidSpinZ *= 0.65;
+      }
+      const fade = Math.max(0, 1 - Math.max(0, gb.openAge - 1.2) / 1.6);
+      const glowPulse = Math.min(1, gb.openAge * 5.0) * fade;
+      gb.wrapMat.opacity = fade;
+      gb.innerMat.opacity = fade;
+      gb.ribMat.opacity = fade;
+      gb.glowMat.opacity = glowPulse * 0.92;
+      gb.beamMat.opacity = glowPulse * 0.34;
+      if (gb.openAge >= 2.8) {
+        gb.removed = true;
+        villageGroup.remove(gb.group);
+        gb.wrapMat.dispose();
+        gb.innerMat.dispose();
+        gb.ribMat.dispose();
+        gb.glowMat.dispose();
+        gb.beamMat.dispose();
+      }
+    }
+  }
+
+  // Animate & collect semi-translucent glass Gem Stones burst from gift boxes
+  for (let i = gemPickups.length - 1; i >= 0; i--) {
+    const gm = gemPickups[i];
+    if (gm.collected) continue;
+    if (!gm.settled) {
+      gm.vy -= 10.5 * dt;
+      gm.x += gm.vx * dt;
+      gm.y += gm.vy * dt;
+      gm.z += gm.vz * dt;
+      if (gm.y <= gm.settleY) {
+        gm.y = gm.settleY;
+        if (Math.abs(gm.vy) > 1.2) {
+          gm.vy = Math.abs(gm.vy) * 0.42;
+          gm.vx *= 0.58;
+          gm.vz *= 0.58;
+        } else {
+          gm.settled = true;
+        }
+      }
+      gm.mesh.position.set(gm.x, gm.y, gm.z);
+    } else {
+      gm.mesh.position.y = gm.settleY + Math.sin(elapsed * 3.1 + gm.phase) * 0.12;
+    }
+    gm.mesh.rotation.y = elapsed * 1.9 + gm.phase;
+    if (!isGameOver && Math.hypot(playerPos.x - gm.x, playerPos.z - gm.z) < 1.65) {
+      gm.collected = true;
+      villageGroup.remove(gm.mesh);
+      gm.mesh.material.dispose();
+      gemCount++;
+      updateGemsUI();
+      playGameSfx('pickup');
+      showOrbToast(`💎 +1 Gem! (${gemCount} collected)`);
+      gemPickups.splice(i, 1);
     }
   }
 

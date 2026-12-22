@@ -155,6 +155,23 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.vh-gem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.65), rgba(168, 85, 247, 0.55));
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(103, 232, 249, 0.6);
+  border-radius: var(--radius);
+  padding: 9px 13px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #ecfeff;
+  box-shadow: 0 6px 20px rgba(45, 212, 191, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+
 .vh-powerups {
   display: inline-flex;
   align-items: center;
