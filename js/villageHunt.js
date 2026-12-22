@@ -453,9 +453,15 @@ function buildRandomizedLivingRoomTree(rng, treeDetail = 'low') {
 
   const effect = LIGHT_EFFECTS[Math.floor(rng() * LIGHT_EFFECTS.length)];
 
-  // Scale down to fit comfortably inside a 3.25m ceiling living room (~2.45m - 2.7m tall)
-  const treeScale = 0.49 + rng() * 0.05;
-  treeHolder.scale.setScalar(treeScale);
+  // Scale down and hard-clamp height (including topper) so trees always clear 3.19m ceilings / 2F slabs
+  const baseScale = 0.39 + rng() * 0.04;
+  treeHolder.scale.setScalar(baseScale);
+  treeHolder.updateMatrixWorld(true);
+  const treeBox = new THREE.Box3().setFromObject(treeHolder);
+  const maxTreeHeight = 2.75;
+  if (treeBox.max.y > maxTreeHeight && treeBox.max.y > 0.1) {
+    treeHolder.scale.multiplyScalar(maxTreeHeight / treeBox.max.y);
+  }
 
   // Strip every PointLight the tree generators add (accent / topper lights). The village uses a
   // fixed pooled light set, so the scene's light count never changes and shaders never recompile.
@@ -1493,24 +1499,30 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
   if (isTwoStory) {
     const slabMat = sharedMat({ color: styleDef.floor, roughness: 0.72 });
     const railMat = sharedMat({ color: '#4e2f1d', roughness: 0.65 });
-    const stairX = halfW - 1.15;
+    const splitX = halfW - 2.05;
+    const leftEdge = -halfW + WT + 0.02;
+    const rightEdge = halfW - WT - 0.02;
+    const backEdge = -halfD + WT + 0.02;
+    const frontEdge = upperStyle === 'loft' ? 0.35 : halfD - WT - 0.02;
+    const landingW = rightEdge - splitX;
+    const stairX = splitX + landingW / 2;
     const stairStartZ = 1.65;
     const stairEndZ = -1.95;
-    const stairW = 1.32;
+    const stairW = landingW - 0.02;
     const stepCount = 12;
 
-    // Solid wooden stairs rising cleanly to the edge of the back landing (no coplanar top step overlap)
-    const stepD = Math.abs(stairEndZ - stairStartZ) / stepCount - 0.01;
+    // Solid wooden stairs spanning full stairwell width and rising flush into the back landing
+    const stepD = Math.abs(stairEndZ - stairStartZ) / stepCount + 0.005;
     for (let s = 0; s < stepCount; s++) {
       const frac = (s + 0.5) / stepCount;
       const sz = stairStartZ + (stairEndZ - stairStartZ) * frac;
-      const sy = 0.08 + (upperFloorY - 0.08) * ((s + 1) / (stepCount + 1));
+      const sy = 0.08 + (upperFloorY - 0.08) * ((s + 1) / stepCount);
       const treadH = Math.max(0.14, sy - 0.08);
       bGroup.add(makeBox(stairW, treadH, stepD, woodMat, stairX, 0.08 + treadH / 2, sz));
     }
     stairZones.push({
-      minX: stairX - 0.72,
-      maxX: stairX + 0.72,
+      minX: splitX - 0.05,
+      maxX: rightEdge + 0.05,
       minZ: stairEndZ - 0.4,
       maxZ: stairStartZ + 0.3,
       startZ: stairStartZ,
@@ -1520,17 +1532,11 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     });
 
     // Non-overlapping upstairs floor slabs tucked inside exterior wall thickness (ZERO z-fighting!)
-    const splitX = halfW - 2.05;
-    const leftEdge = -halfW + WT + 0.02;
-    const rightEdge = halfW - WT - 0.02;
-    const backEdge = -halfD + WT + 0.02;
-    const frontEdge = upperStyle === 'loft' ? 0.35 : halfD - WT - 0.02;
     const mainSlabW = splitX - leftEdge;
     const slabLen = frontEdge - backEdge;
     bGroup.add(makeBox(mainSlabW, 0.14, slabLen, slabMat, leftEdge + mainSlabW / 2, upperFloorY - 0.07, backEdge + slabLen / 2));
 
     // Back landing cleanly abutting splitX on the left and rightEdge on the right (no overlap!)
-    const landingW = rightEdge - splitX;
     const landingLen = stairEndZ - backEdge;
     if (landingW > 0.1 && landingLen > 0.1) {
       bGroup.add(makeBox(landingW, 0.14, landingLen, slabMat, splitX + landingW / 2, upperFloorY - 0.07, backEdge + landingLen / 2));
@@ -1794,10 +1800,22 @@ let lives = 4;
 let invincibilityTimer = 0;
 let isGameOver = false;
 let snowballAmmo = 0;
-let activePowerups = { tripleShot: false, powerShot: false };
+let activePowerups = { tripleShot: false, powerShot: false, speedBoost: false };
 let totalOrbsCollectedRun = 0;
 let fountainUpdater = null;
 let plazaCollisionRadius = 1.35;
+let isBoardwalkStage = false;
+let isFactoryStage = false;
+let factoryColliders = [];
+let factoryRooms = [];
+let factoryConveyors = [];
+let factoryUpdater = null;
+const BOARDWALK_DECK_Y = 0.85;
+let stageGroundY = 0.08;
+let boardwalkWalkables = [];
+let boardwalkObstacles = [];
+let boardwalkGazebos = [];
+let boardwalkTreePos = { x: 0, z: 1.5 };
 let currentTod = 'night';
 let currentWeather = 'snowing';
 let fireplaceUpdaters = [];
@@ -1830,6 +1848,9 @@ function updatePowerupsUI() {
   }
   if (activePowerups.powerShot) {
     badges.push('<span class="vh-powerup-badge power">⚡ Power Shot 2×</span>');
+  }
+  if (activePowerups.speedBoost) {
+    badges.push('<span class="vh-powerup-badge speed">💨 Speed Boost</span>');
   }
   powerupsEl.innerHTML = badges.join('');
 }
@@ -2035,9 +2056,11 @@ function createStage03Fountain() {
 // ---------- Powerup Card Textures (Triple Shot & Power Shot) ----------
 let _tripleCardTex = null;
 let _powerCardTex = null;
+let _speedCardTex = null;
 function getPowerupCardTex(kind) {
   if (kind === 'triple-shot' && _tripleCardTex) return _tripleCardTex;
   if (kind === 'power-shot' && _powerCardTex) return _powerCardTex;
+  if (kind === 'speed-boost' && _speedCardTex) return _speedCardTex;
 
   const c = document.createElement('canvas');
   c.width = 256;
@@ -2048,14 +2071,17 @@ function getPowerupCardTex(kind) {
   if (kind === 'triple-shot') {
     grad.addColorStop(0, '#0c4a6e');
     grad.addColorStop(1, '#1e1b4b');
+  } else if (kind === 'speed-boost') {
+    grad.addColorStop(0, '#065f46');
+    grad.addColorStop(1, '#064e3b');
   } else {
-    grad.addColorStop(0, '#78350f');
-    grad.addColorStop(1, '#451a03');
+    grad.addColorStop(0, '#1e3a8a');
+    grad.addColorStop(1, '#172554');
   }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 320);
 
-  ctx.strokeStyle = kind === 'triple-shot' ? '#7dd3fc' : '#fde047';
+  ctx.strokeStyle = kind === 'triple-shot' ? '#7dd3fc' : kind === 'speed-boost' ? '#34d399' : '#60a5fa';
   ctx.lineWidth = 14;
   ctx.strokeRect(10, 10, 236, 300);
 
@@ -2090,8 +2116,35 @@ function getPowerupCardTex(kind) {
     ctx.font = 'bold 28px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('TRIPLE SHOT', 128, 276);
+  } else if (kind === 'speed-boost') {
+    ctx.strokeStyle = 'rgba(110, 231, 183, 0.85)';
+    ctx.lineWidth = 8;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(34, 96 + i * 32);
+      ctx.lineTo(106 - i * 8, 96 + i * 32);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#6ee7b7';
+    ctx.beginPath();
+    ctx.moveTo(148, 56);
+    ctx.lineTo(104, 142);
+    ctx.lineTo(140, 142);
+    ctx.lineTo(116, 214);
+    ctx.lineTo(192, 118);
+    ctx.lineTo(152, 118);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#d1fae5';
+    ctx.font = 'bold 29px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('SPEED BOOST', 128, 264);
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillStyle = '#6ee7b7';
+    ctx.fillText('STACKABLE', 128, 294);
   } else {
-    ctx.strokeStyle = '#fbbf24';
+    ctx.strokeStyle = '#60a5fa';
     ctx.lineWidth = 8;
     for (let i = 0; i < 4; i++) {
       ctx.beginPath();
@@ -2101,19 +2154,19 @@ function getPowerupCardTex(kind) {
     }
     const bg = ctx.createRadialGradient(132, 120, 6, 140, 128, 52);
     bg.addColorStop(0, '#ffffff');
-    bg.addColorStop(0.55, '#fef08a');
-    bg.addColorStop(1, '#f59e0b');
+    bg.addColorStop(0.55, '#93c5fd');
+    bg.addColorStop(1, '#2563eb');
     ctx.fillStyle = bg;
     ctx.beginPath();
     ctx.arc(140, 128, 48, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#fef3c7';
+    ctx.fillStyle = '#dbeafe';
     ctx.font = 'bold 30px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('POWER SHOT', 128, 252);
     ctx.font = 'bold 24px sans-serif';
-    ctx.fillStyle = '#fde047';
+    ctx.fillStyle = '#93c5fd';
     ctx.fillText('2× DAMAGE', 128, 286);
   }
 
@@ -2121,6 +2174,7 @@ function getPowerupCardTex(kind) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.userData.shared = true;
   if (kind === 'triple-shot') _tripleCardTex = tex;
+  else if (kind === 'speed-boost') _speedCardTex = tex;
   else _powerCardTex = tex;
   return tex;
 }
@@ -2128,27 +2182,79 @@ function getPowerupCardTex(kind) {
 const _cardGeo = new THREE.BoxGeometry(0.46, 0.58, 0.03);
 _cardGeo.userData.shared = true;
 
-function spawnEnemyDrop(x, z) {
-  const roll = Math.random();
-  if (roll < 0.42) {
-    spawnSnowballPickup(x, 0.9, z, Math.random, 1);
-    return;
-  }
-  const kind = roll < 0.72 ? 'triple-shot' : 'power-shot';
+let _cachedHeartGeo = null;
+function getHeartGeometry() {
+  if (_cachedHeartGeo) return _cachedHeartGeo;
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.18);
+  s.bezierCurveTo(0.24, -0.02, 0.28, 0.2, 0.14, 0.26);
+  s.bezierCurveTo(0.05, 0.3, 0, 0.22, 0, 0.16);
+  s.bezierCurveTo(0, 0.22, -0.05, 0.3, -0.14, 0.26);
+  s.bezierCurveTo(-0.28, 0.2, -0.24, -0.02, 0, -0.18);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.1,
+    bevelEnabled: true,
+    bevelThickness: 0.03,
+    bevelSize: 0.025,
+    bevelSegments: 2,
+  });
+  geo.center();
+  geo.userData.shared = true;
+  _cachedHeartGeo = geo;
+  return geo;
+}
+
+const _redHeartMat = new THREE.MeshStandardMaterial({
+  color: '#ef4444',
+  emissive: '#dc2626',
+  emissiveIntensity: 1.35,
+  roughness: 0.22,
+  metalness: 0.25,
+});
+const _goldHeartMat = new THREE.MeshStandardMaterial({
+  color: '#fde047',
+  emissive: '#f59e0b',
+  emissiveIntensity: 1.65,
+  roughness: 0.18,
+  metalness: 0.78,
+});
+_redHeartMat.userData.shared = true;
+_goldHeartMat.userData.shared = true;
+
+function spawnHeartDrop(x, z, isGolden = false) {
+  const baseY = stageGroundY + 0.97;
+  const heart = new THREE.Mesh(getHeartGeometry(), isGolden ? _goldHeartMat : _redHeartMat);
+  heart.position.set(x, baseY, z);
+  villageGroup.add(heart);
+  snowballPickups.push({
+    mesh: heart,
+    x,
+    baseY,
+    z,
+    phase: Math.random() * Math.PI * 2,
+    value: 0,
+    powerup: isGolden ? 'golden-heart' : 'heart',
+    orbits: null,
+    collected: false,
+  });
+}
+
+function spawnPowerupCard(x, z, kind) {
+  const baseY = stageGroundY + 0.97;
   const mat = new THREE.MeshStandardMaterial({
     map: getPowerupCardTex(kind),
-    emissive: kind === 'triple-shot' ? '#38bdf8' : '#f59e0b',
-    emissiveIntensity: 0.42,
+    emissive: kind === 'triple-shot' ? '#38bdf8' : kind === 'speed-boost' ? '#10b981' : '#2563eb',
+    emissiveIntensity: 0.48,
     roughness: 0.25,
     metalness: 0.2,
   });
   const card = new THREE.Mesh(_cardGeo, mat);
-  card.position.set(x, 1.05, z);
+  card.position.set(x, baseY, z);
   villageGroup.add(card);
   snowballPickups.push({
     mesh: card,
     x,
-    baseY: 1.05,
+    baseY,
     z,
     phase: Math.random() * Math.PI * 2,
     value: 0,
@@ -2156,6 +2262,59 @@ function spawnEnemyDrop(x, z) {
     orbits: null,
     collected: false,
   });
+}
+
+function spawnEnemyDrop(x, z) {
+  const hasPowerup = activePowerups.tripleShot || activePowerups.powerShot;
+  const sbY = stageGroundY + 0.82;
+
+  // 1. Completely out of snowballs -> ALWAYS drop a 5-snowball atom pickup
+  if (snowballAmmo === 0) {
+    spawnSnowballPickup(x, sbY, z, Math.random, 5);
+    return;
+  }
+
+  // 2. Down to 1 heart -> greatly increased chance of Heart (rarely Golden Heart)
+  if (lives === 1 && Math.random() < 0.72) {
+    spawnHeartDrop(x, z, Math.random() < 0.18);
+    return;
+  }
+
+  // 3. Low on snowballs (5 or less) -> snowball, or rarer 5-snowball atom pickup
+  if (snowballAmmo <= 5) {
+    spawnSnowballPickup(x, sbY, z, Math.random, Math.random() < 0.22 ? 5 : 1);
+    return;
+  }
+
+  // 4. Lots of snowballs (>10), full life (4), and no active weapon powerup -> greater chance of powerup
+  if (snowballAmmo > 10 && lives >= 4 && !hasPowerup) {
+    const r = Math.random();
+    if (r < 0.76) {
+      const kinds = activePowerups.speedBoost
+        ? ['triple-shot', 'power-shot']
+        : ['triple-shot', 'power-shot', 'speed-boost'];
+      spawnPowerupCard(x, z, kinds[Math.floor(Math.random() * kinds.length)]);
+    } else {
+      spawnSnowballPickup(x, sbY, z, Math.random, 1);
+    }
+    return;
+  }
+
+  // Default balanced drop table (includes Speed Boost!)
+  const roll = Math.random();
+  if (roll < 0.38) {
+    spawnSnowballPickup(x, sbY, z, Math.random, 1);
+  } else if (roll < 0.50) {
+    spawnSnowballPickup(x, sbY, z, Math.random, 5);
+  } else if (roll < 0.58 && lives < 4) {
+    spawnHeartDrop(x, z, Math.random() < 0.15);
+  } else if (roll < 0.72) {
+    spawnPowerupCard(x, z, 'triple-shot');
+  } else if (roll < 0.86) {
+    spawnPowerupCard(x, z, 'power-shot');
+  } else {
+    spawnPowerupCard(x, z, 'speed-boost');
+  }
 }
 
 function showStageBanner(n) {
@@ -2221,9 +2380,10 @@ function playGameSfx(kind) {
 function spawnPortal() {
   if (activePortal) return;
   const px = 0;
-  const pz = -8.5;
+  const pz = isBoardwalkStage ? 8.2 : isFactoryStage ? 0 : -8.5;
+  const py = (isBoardwalkStage ? BOARDWALK_DECK_Y : 0) + 2.35;
   const pGroup = new THREE.Group();
-  pGroup.position.set(px, 2.35, pz);
+  pGroup.position.set(px, py, pz);
 
   const ringMat = new THREE.MeshStandardMaterial({
     color: '#c084fc',
@@ -2267,27 +2427,46 @@ function spawnPortal() {
   pGroup.add(disc);
   villageGroup.add(pGroup);
 
-  activePortal = { group: pGroup, outerRing, swirlMat, x: px, z: pz };
+  activePortal = { group: pGroup, outerRing, swirlMat, x: px, z: pz, y: py };
   playGameSfx('portal');
-  showOrbToast('🌀 All orbs found! A giant portal has opened in Town Square!');
+  showOrbToast(
+    isBoardwalkStage
+      ? '🌀 All orbs found! A giant portal has opened by the Grand Christmas Tree!'
+      : isFactoryStage
+        ? '🌀 All orbs found! A giant portal has opened on the Factory Floor!'
+        : '🌀 All orbs found! A giant portal has opened in Town Square!'
+  );
 }
 
 // ---------- Enemies: Evil Robots & Evil Snowmen ----------
 function createRobotEnemy(x, z, rng) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
-  const bodyMat = sharedMat({ color: '#475569', metalness: 0.75, roughness: 0.35 });
-  const darkMat = sharedMat({ color: '#1e293b', metalness: 0.6, roughness: 0.45 });
+  // Shiny polished silver chassis & chrome limbs
+  const bodyMat = sharedMat({
+    color: '#e2e8f0',
+    emissive: '#334155',
+    emissiveIntensity: 0.16,
+    metalness: 0.88,
+    roughness: 0.16,
+  });
+  const limbMat = sharedMat({
+    color: '#cbd5e1',
+    emissive: '#1e293b',
+    emissiveIntensity: 0.12,
+    metalness: 0.82,
+    roughness: 0.22,
+  });
   const eyeMat = sharedMat({ color: '#ff3b30', emissive: '#ef4444', emissiveIntensity: 2.2, roughness: 0.2 });
 
   g.add(makeBox(0.8, 0.95, 0.55, bodyMat, 0, 1.05, 0, true));
   g.add(makeBox(0.62, 0.52, 0.52, bodyMat, 0, 1.82, 0, true));
   g.add(makeBox(0.46, 0.14, 0.08, eyeMat, 0, 1.86, 0.26));
-  g.add(makeBox(0.18, 0.62, 0.18, darkMat, -0.52, 1.15, 0));
-  g.add(makeBox(0.18, 0.62, 0.18, darkMat, 0.52, 1.15, 0));
-  g.add(makeBox(0.22, 0.58, 0.22, darkMat, -0.22, 0.29, 0));
-  g.add(makeBox(0.22, 0.58, 0.22, darkMat, 0.22, 0.29, 0));
-  const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.36, 6), darkMat);
+  g.add(makeBox(0.18, 0.62, 0.18, limbMat, -0.52, 1.15, 0));
+  g.add(makeBox(0.18, 0.62, 0.18, limbMat, 0.52, 1.15, 0));
+  g.add(makeBox(0.22, 0.58, 0.22, limbMat, -0.22, 0.29, 0));
+  g.add(makeBox(0.22, 0.58, 0.22, limbMat, 0.22, 0.29, 0));
+  const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.36, 6), limbMat);
   ant.position.set(0, 2.24, 0);
   const antTip = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), eyeMat);
   antTip.position.set(0, 2.44, 0);
@@ -2351,6 +2530,7 @@ function createSnowmanEnemy(x, z, rng) {
     speed: 2.35,
     chaseSpeed: 3.85,
     dirTimer: 2.5 + rng() * 2.5,
+    wanderTimer: 0,
     hp: 1,
     hitFlash: 0,
     alive: true,
@@ -2432,6 +2612,39 @@ function getStageConfig(stage, rng) {
   if (stage === 2) {
     return { bg: 'pine-forest', tod: 'night', weather: 'snowing', robots: 5, snowmen: 0, orbCount: 15 };
   }
+  if (stage === 4) {
+    return {
+      bg: 'pine-forest',
+      tod: 'day',
+      weather: 'clear',
+      robots: 4,
+      snowmen: 2,
+      orbCount: 14,
+      layout: 'boardwalk',
+    };
+  }
+  if (stage === 5) {
+    return {
+      bg: 'pine-forest',
+      tod: 'dusk',
+      weather: 'raining',
+      robots: 5,
+      snowmen: 3,
+      orbCount: 14,
+      layout: 'boardwalk',
+    };
+  }
+  if (stage === 6) {
+    return {
+      bg: 'pine-forest',
+      tod: 'day',
+      weather: 'clear',
+      robots: 6,
+      snowmen: 3,
+      orbCount: 16,
+      layout: 'factory',
+    };
+  }
   return {
     bg: null,
     tod: TOD_OPTIONS[Math.floor(rng() * TOD_OPTIONS.length)],
@@ -2443,9 +2656,9 @@ function getStageConfig(stage, rng) {
 }
 
 const _powerSnowballMat = new THREE.MeshStandardMaterial({
-  color: '#fef9c3',
-  emissive: '#f59e0b',
-  emissiveIntensity: 2.0,
+  color: '#dbeafe',
+  emissive: '#2563eb',
+  emissiveIntensity: 2.2,
   roughness: 0.15,
 });
 _powerSnowballMat.userData.shared = true;
@@ -2529,7 +2742,7 @@ function spawnEnemyExplosion(enemy) {
       vrx: (Math.random() - 0.5) * 9.0,
       vry: (Math.random() - 0.5) * 9.0,
       vrz: (Math.random() - 0.5) * 9.0,
-      floorY: Math.max(0.08, (worldScale.y * 0.16)),
+      floorY: stageGroundY + Math.max(0.08, (worldScale.y * 0.16)),
     });
   });
 
@@ -2613,6 +2826,1516 @@ function damagePlayer() {
   }
 }
 
+// ---------- Stage 04: Woodland Boardwalk Lookout ----------
+let _bwDeckTex = null;
+let _bwRailTex = null;
+
+function getBoardwalkTextures() {
+  if (_bwDeckTex && _bwRailTex) return { deckTex: _bwDeckTex, railTex: _bwRailTex };
+
+  // Weathered crosswise boardwalk planks (inspired by the woodland boardwalk photo)
+  const dc = document.createElement('canvas');
+  dc.width = 256;
+  dc.height = 256;
+  const dctx = dc.getContext('2d');
+  dctx.fillStyle = '#8b7b66';
+  dctx.fillRect(0, 0, 256, 256);
+  const plankCount = 10;
+  const ph = 256 / plankCount;
+  for (let i = 0; i < plankCount; i++) {
+    const shade = (i % 3 === 0 ? -10 : i % 3 === 1 ? 6 : 0) + ((i * 17) % 9) - 4;
+    const r = 138 + shade;
+    const g = 122 + shade;
+    const b = 102 + shade;
+    dctx.fillStyle = `rgb(${r},${g},${b})`;
+    dctx.fillRect(0, i * ph + 1, 256, ph - 2);
+    // Subtle wood grain lines
+    dctx.strokeStyle = `rgba(62, 46, 32, 0.22)`;
+    dctx.lineWidth = 1;
+    for (let s = 0; s < 3; s++) {
+      const gy = i * ph + 4 + s * (ph * 0.28);
+      dctx.beginPath();
+      dctx.moveTo(0, gy);
+      dctx.lineTo(256, gy + ((i + s) % 2 === 0 ? 1.5 : -1.5));
+      dctx.stroke();
+    }
+    // Dark seam gap between planks
+    dctx.fillStyle = '#3b2f24';
+    dctx.fillRect(0, i * ph, 256, 2);
+  }
+  _bwDeckTex = new THREE.CanvasTexture(dc);
+  _bwDeckTex.colorSpace = THREE.SRGBColorSpace;
+  _bwDeckTex.wrapS = THREE.RepeatWrapping;
+  _bwDeckTex.wrapT = THREE.RepeatWrapping;
+  _bwDeckTex.repeat.set(1, 1);
+
+  // Warm cedar slat rail grain
+  const rc = document.createElement('canvas');
+  rc.width = 256;
+  rc.height = 64;
+  const rctx = rc.getContext('2d');
+  rctx.fillStyle = '#9c7d5e';
+  rctx.fillRect(0, 0, 256, 64);
+  for (let y = 0; y < 64; y += 6) {
+    rctx.fillStyle = y % 12 === 0 ? 'rgba(60, 40, 22, 0.14)' : 'rgba(210, 185, 150, 0.10)';
+    rctx.fillRect(0, y, 256, 3);
+  }
+  _bwRailTex = new THREE.CanvasTexture(rc);
+  _bwRailTex.colorSpace = THREE.SRGBColorSpace;
+  _bwRailTex.wrapS = THREE.RepeatWrapping;
+  _bwRailTex.wrapT = THREE.RepeatWrapping;
+
+  return { deckTex: _bwDeckTex, railTex: _bwRailTex };
+}
+
+function pointInsideSeg(px, pz, s, pad = 0) {
+  const vx = s.x2 - s.x1;
+  const vz = s.z2 - s.z1;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq < 1e-6) return false;
+  const t = THREE.MathUtils.clamp(((px - s.x1) * vx + (pz - s.z1) * vz) / lenSq, 0, 1);
+  const cx = s.x1 + vx * t;
+  const cz = s.z1 + vz * t;
+  const dist = Math.hypot(px - cx, pz - cz);
+  return dist <= Math.max(0.15, s.halfW - pad);
+}
+
+function pointInsideWalkable(px, pz, w, pad = 0) {
+  if (w.type === 'rect') {
+    return Math.abs(px - w.x) <= w.halfW - pad && Math.abs(pz - w.z) <= w.halfD - pad;
+  }
+  return pointInsideSeg(px, pz, w, pad);
+}
+
+function getBoardwalkFloorY(wx, wz, currentFootY) {
+  // Check stairs first for smooth ramp climbing
+  for (const w of boardwalkWalkables) {
+    if (w.type !== 'stair') continue;
+    const vx = w.x2 - w.x1;
+    const vz = w.z2 - w.z1;
+    const lenSq = vx * vx + vz * vz;
+    if (lenSq < 1e-6) continue;
+    const t = ((wx - w.x1) * vx + (wz - w.z1) * vz) / lenSq;
+    if (t < -0.08 || t > 1.08) continue;
+    const ct = THREE.MathUtils.clamp(t, 0, 1);
+    const cx = w.x1 + vx * ct;
+    const cz = w.z1 + vz * ct;
+    if (Math.hypot(wx - cx, wz - cz) <= w.halfW + 0.15) {
+      return w.y1 + (w.y2 - w.y1) * ct;
+    }
+  }
+  // Check elevated platforms next when player is at or near their height
+  for (const w of boardwalkWalkables) {
+    if (w.type !== 'rect' || !w.elevated) continue;
+    if (Math.abs(wx - w.x) <= w.halfW + 0.15 && Math.abs(wz - w.z) <= w.halfD + 0.15) {
+      if (currentFootY >= w.y - 0.9) return w.y;
+    }
+  }
+  return BOARDWALK_DECK_Y;
+}
+
+function addSlopedRail(parent, x1, y1, z1, x2, y2, z2, mats) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dz = z2 - z1;
+  const horizLen = Math.hypot(dx, dz);
+  const fullLen = Math.hypot(dx, dy, dz);
+  if (fullLen < 0.15) return;
+
+  const midX = (x1 + x2) * 0.5;
+  const midZ = (z1 + z2) * 0.5;
+  const yawAng = Math.atan2(dx, dz);
+  const slopeAng = -Math.atan2(dy, horizLen);
+  const midY = (y1 + y2) * 0.5;
+
+  const g = new THREE.Group();
+  g.position.set(midX, midY, midZ);
+  g.rotation.order = 'YXZ';
+  g.rotation.y = yawAng;
+
+  // 3 sloped cedar slats following the stair pitch
+  const slatHeights = [0.24, 0.52, 0.80];
+  for (const sh of slatHeights) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.10, fullLen + 0.08), mats.rail);
+    slat.position.y = sh;
+    slat.rotation.x = slopeAng;
+    slat.castShadow = true;
+    g.add(slat);
+  }
+  // Continuous sloped flat cap handrail
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.065, fullLen + 0.16), mats.cap);
+  cap.position.y = 1.07;
+  cap.rotation.x = slopeAng;
+  cap.castShadow = true;
+  g.add(cap);
+
+  parent.add(g);
+}
+
+function addRailSegment(parent, x1, z1, x2, z2, deckY, mats, addStartPost = true) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const len = Math.hypot(dx, dz);
+  if (len < 0.15) return;
+  const mx = (x1 + x2) * 0.5;
+  const mz = (z1 + z2) * 0.5;
+  const yawAng = Math.atan2(dx, dz);
+
+  const g = new THREE.Group();
+  g.position.set(mx, deckY, mz);
+  g.rotation.y = yawAng;
+
+  // 3 horizontal cedar slats (matching photo)
+  const slatHeights = [0.24, 0.52, 0.80];
+  for (const sh of slatHeights) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.10, len + 0.04), mats.rail);
+    slat.position.y = sh;
+    slat.castShadow = true;
+    g.add(slat);
+  }
+  // Flat wide cap handrail
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.065, len + 0.12), mats.cap);
+  cap.position.y = 1.07;
+  cap.castShadow = true;
+  g.add(cap);
+
+  if (addStartPost) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.12, 0.13), mats.post);
+    post.position.set(0, 0.52, -len * 0.5);
+    post.castShadow = true;
+    g.add(post);
+  }
+  parent.add(g);
+}
+
+function addTrailLamp(parent, x, deckY, z, mats) {
+  const g = new THREE.Group();
+  g.position.set(x, deckY, z);
+  const pole = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.7, 0.09), mats.lampPole);
+  pole.position.y = 1.35;
+  g.add(pole);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.07, 0.42), mats.lampPole);
+  arm.position.set(0, 2.68, 0.16);
+  g.add(arm);
+  const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 0.2), mats.lampGlow);
+  bulb.position.set(0, 2.62, 0.26);
+  g.add(bulb);
+  parent.add(g);
+}
+
+function buildWoodGazebo(parent, x, deckY, z, radius, mats) {
+  const g = new THREE.Group();
+  g.position.set(x, deckY, z);
+  const sides = 6;
+  const postH = 3.2;
+
+  // Slightly raised octagonal floor deck
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius + 0.2, radius + 0.3, 0.2, sides),
+    mats.deck
+  );
+  base.position.y = 0.08;
+  base.receiveShadow = true;
+  g.add(base);
+
+  // Timber posts & railings (leave 2 opposite openings for easy entry/exit)
+  const postAngles = [];
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2 + Math.PI / 6;
+    postAngles.push(a);
+    const px = Math.cos(a) * radius;
+    const pz = Math.sin(a) * radius;
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, postH, 0.18), mats.post);
+    post.position.set(px, 0.16 + postH * 0.5, pz);
+    post.castShadow = true;
+    g.add(post);
+  }
+  for (let i = 0; i < sides; i++) {
+    if (i === 1 || i === 4) continue; // open walkways on two sides
+    const a1 = postAngles[i];
+    const a2 = postAngles[(i + 1) % sides];
+    addRailSegment(
+      g,
+      Math.cos(a1) * radius,
+      Math.sin(a1) * radius,
+      Math.cos(a2) * radius,
+      Math.sin(a2) * radius,
+      0.16,
+      mats,
+      false
+    );
+  }
+
+  // Fascia ring & sloped cedar shingle roof
+  const roofY = 0.16 + postH;
+  const fascia = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius + 0.45, radius + 0.45, 0.22, sides),
+    mats.cap
+  );
+  fascia.position.y = roofY + 0.08;
+  g.add(fascia);
+
+  const roof = new THREE.Mesh(
+    new THREE.ConeGeometry(radius + 0.85, 2.25, sides),
+    mats.roof
+  );
+  roof.position.y = roofY + 1.25;
+  roof.castShadow = true;
+  g.add(roof);
+
+  const finial = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.55, 8), mats.cap);
+  finial.position.y = roofY + 2.55;
+  g.add(finial);
+
+  // Warm hanging lantern inside
+  const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.65, 6), mats.lampPole);
+  cord.position.y = roofY - 0.2;
+  g.add(cord);
+  const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), mats.lampGlow);
+  lantern.position.y = roofY - 0.58;
+  g.add(lantern);
+
+  parent.add(g);
+  boardwalkGazebos.push({ x, z, radius });
+}
+
+function buildWoodStairwayToPlatform(parent, platX, platZ, platHalfW, platHalfD, baseY, topY, stairDir, mats) {
+  // Elevated platform deck
+  const platGeo = new THREE.BoxGeometry(platHalfW * 2, 0.22, platHalfD * 2);
+  const plat = new THREE.Mesh(platGeo, mats.deck);
+  plat.position.set(platX, topY - 0.11, platZ);
+  plat.castShadow = true;
+  plat.receiveShadow = true;
+  parent.add(plat);
+
+  // Corner support pilings under platform
+  const pH = topY - 0.15;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const pile = new THREE.Mesh(new THREE.BoxGeometry(0.26, pH, 0.26), mats.post);
+      pile.position.set(platX + sx * (platHalfW - 0.35), pH * 0.5, platZ + sz * (platHalfD - 0.35));
+      pile.castShadow = true;
+      parent.add(pile);
+    }
+  }
+
+  // Stair geometry & walkable ramp
+  const stairHalfW = 1.45;
+  const stairRun = 4.6;
+  let sx1 = platX;
+  let sz1 = platZ;
+  let sx2 = platX;
+  let sz2 = platZ;
+
+  if (stairDir === 'south') {
+    sx1 = platX; sz1 = platZ + platHalfD + stairRun;
+    sx2 = platX; sz2 = platZ + platHalfD;
+  } else if (stairDir === 'west') {
+    sx1 = platX - platHalfW - stairRun; sz1 = platZ;
+    sx2 = platX - platHalfW; sz2 = platZ;
+  } else if (stairDir === 'east') {
+    sx1 = platX + platHalfW + stairRun; sz1 = platZ;
+    sx2 = platX + platHalfW; sz2 = platZ;
+  }
+
+  const stepCount = 10;
+  const dx = sx2 - sx1;
+  const dz = sz2 - sz1;
+  const yawAng = Math.atan2(dx, dz);
+  for (let i = 0; i < stepCount; i++) {
+    const t = (i + 0.5) / stepCount;
+    const tx = sx1 + dx * t;
+    const tz = sz1 + dz * t;
+    const ty = baseY + (topY - baseY) * ((i + 1) / stepCount);
+    const tread = new THREE.Mesh(new THREE.BoxGeometry(stairHalfW * 2, 0.14, stairRun / stepCount + 0.12), mats.deck);
+    tread.position.set(tx, ty - 0.07, tz);
+    tread.rotation.y = yawAng;
+    tread.castShadow = true;
+    tread.receiveShadow = true;
+    parent.add(tread);
+
+    // Side stringer posts every few steps
+    if (i % 3 === 0 || i === stepCount - 1) {
+      const pxPerp = Math.cos(yawAng) * (stairHalfW + 0.06);
+      const pzPerp = -Math.sin(yawAng) * (stairHalfW + 0.06);
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.05, 0.11), mats.post);
+        post.position.set(tx + side * pxPerp, ty + 0.45, tz + side * pzPerp);
+        parent.add(post);
+      }
+    }
+  }
+
+  // Continuous sloped railings running cleanly up both sides of the stairs
+  const stairYaw = Math.atan2(dx, dz);
+  const stairPerpX = Math.cos(stairYaw) * (stairHalfW + 0.04);
+  const stairPerpZ = -Math.sin(stairYaw) * (stairHalfW + 0.04);
+  for (const side of [-1, 1]) {
+    const bx = sx1 + side * stairPerpX;
+    const bz = sz1 + side * stairPerpZ;
+    const tx = sx2 + side * stairPerpX;
+    const tz = sz2 + side * stairPerpZ;
+    addSlopedRail(parent, bx, baseY, bz, tx, topY, tz, mats);
+    // Bottom & top anchor posts
+    const botPost = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.12, 0.13), mats.post);
+    botPost.position.set(bx, baseY + 0.52, bz);
+    botPost.castShadow = true;
+    parent.add(botPost);
+    const topPost = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.12, 0.13), mats.post);
+    topPost.position.set(tx, topY + 0.52, tz);
+    topPost.castShadow = true;
+    parent.add(topPost);
+  }
+
+  // Register walkable stair ramp & elevated deck
+  const stairWalk = { type: 'stair', x1: sx1, z1: sz1, x2: sx2, z2: sz2, halfW: stairHalfW, y1: baseY, y2: topY };
+  const platWalk = { type: 'rect', x: platX, z: platZ, halfW: platHalfW, halfD: platHalfD, y: topY, elevated: true };
+  boardwalkWalkables.push(stairWalk, platWalk);
+
+  // Railings around the elevated platform with exact stair opening (zero gaps!)
+  const edges = [
+    [platX - platHalfW, platZ - platHalfD, platX + platHalfW, platZ - platHalfD],
+    [platX + platHalfW, platZ - platHalfD, platX + platHalfW, platZ + platHalfD],
+    [platX + platHalfW, platZ + platHalfD, platX - platHalfW, platZ + platHalfD],
+    [platX - platHalfW, platZ + platHalfD, platX - platHalfW, platZ - platHalfD],
+  ];
+  for (const [ex1, ez1, ex2, ez2] of edges) {
+    const segLen = Math.hypot(ex2 - ex1, ez2 - ez1);
+    const sampleCount = Math.max(10, Math.ceil(segLen * 6));
+    const gaps = [];
+    let inGap = false;
+    let gapStart = 0;
+    for (let sIdx = 0; sIdx <= sampleCount; sIdx++) {
+      const t = sIdx / sampleCount;
+      const px = ex1 + (ex2 - ex1) * t;
+      const pz = ez1 + (ez2 - ez1) * t;
+      const open = Math.hypot(px - sx2, pz - sz2) < stairHalfW - 0.04;
+      if (open && !inGap) {
+        inGap = true;
+        gapStart = t;
+      } else if (!open && inGap) {
+        inGap = false;
+        gaps.push([gapStart, t]);
+      }
+    }
+    if (inGap) gaps.push([gapStart, 1]);
+
+    const runs = [];
+    let cursor = 0;
+    for (const [gs, ge] of gaps) {
+      if (gs - cursor > 0.015) runs.push([cursor, gs]);
+      cursor = ge;
+    }
+    if (1 - cursor > 0.015) runs.push([cursor, 1]);
+
+    for (const [rs, re] of runs) {
+      const rx1 = ex1 + (ex2 - ex1) * rs;
+      const rz1 = ez1 + (ez2 - ez1) * rs;
+      const rx2 = ex1 + (ex2 - ex1) * re;
+      const rz2 = ez1 + (ez2 - ez1) * re;
+      const runLen = Math.hypot(rx2 - rx1, rz2 - rz1);
+      const bays = Math.max(1, Math.round(runLen / 2.2));
+      for (let b = 0; b < bays; b++) {
+        const bt1 = b / bays;
+        const bt2 = (b + 1) / bays;
+        addRailSegment(
+          parent,
+          rx1 + (rx2 - rx1) * bt1,
+          rz1 + (rz2 - rz1) * bt1,
+          rx1 + (rx2 - rx1) * bt2,
+          rz1 + (rz2 - rz1) * bt2,
+          topY,
+          mats,
+          true
+        );
+      }
+      const endPost = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.12, 0.13), mats.post);
+      endPost.position.set(rx2, topY + 0.52, rz2);
+      endPost.castShadow = true;
+      parent.add(endPost);
+    }
+  }
+
+  // Warm corner lamp on elevated platform
+  addTrailLamp(parent, platX + platHalfW - 0.5, topY, platZ - platHalfD + 0.5, mats);
+}
+
+function buildWoodlandTrees(parent, rng) {
+  const dummy = new THREE.Object3D();
+  const leafCoords = [];
+  const pineCoords = [];
+  const bushCoords = [];
+
+  for (let i = 0; i < 240; i++) {
+    const tx = (rng() - 0.5) * 126;
+    const tz = (rng() - 0.5) * 108;
+    // Keep clear of all boardwalks and decks (with tight lush framing right next to railings)
+    let onPath = false;
+    for (const w of boardwalkWalkables) {
+      if (pointInsideWalkable(tx, tz, w, -2.1)) {
+        onPath = true;
+        break;
+      }
+    }
+    if (onPath) continue;
+    const sc = 0.8 + rng() * 0.85;
+    if (rng() < 0.62) {
+      leafCoords.push([tx, tz, sc, rng()]);
+    } else {
+      pineCoords.push([tx, tz, sc]);
+    }
+  }
+  for (let i = 0; i < 160; i++) {
+    const bx = (rng() - 0.5) * 116;
+    const bz = (rng() - 0.5) * 98;
+    let onPath = false;
+    for (const w of boardwalkWalkables) {
+      if (pointInsideWalkable(bx, bz, w, -1.25)) {
+        onPath = true;
+        break;
+      }
+    }
+    if (!onPath) bushCoords.push([bx, bz, 0.7 + rng() * 0.75]);
+  }
+
+  // Tall deciduous woodland trees (autumn/olive/russet tones like photo)
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.30, 5.4, 7);
+  const trunkMat = sharedMat({ color: '#4a3b2c', roughness: 0.94 });
+  const canopyGeo = new THREE.DodecahedronGeometry(1.9, 1);
+  const canopyMat = sharedMat({ color: '#5c6b3b', roughness: 0.9 });
+  const russetMat = sharedMat({ color: '#8a5a36', roughness: 0.9 });
+
+  const leafTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, leafCoords.length);
+  const leafC1 = new THREE.InstancedMesh(canopyGeo, canopyMat, Math.ceil(leafCoords.length * 0.65));
+  const leafC2 = new THREE.InstancedMesh(canopyGeo, russetMat, leafCoords.length - Math.ceil(leafCoords.length * 0.65));
+  let i1 = 0;
+  let i2 = 0;
+  leafCoords.forEach(([tx, tz, sc, pick], i) => {
+    dummy.rotation.set(0, pick * Math.PI * 2, 0);
+    dummy.scale.setScalar(sc);
+    dummy.position.set(tx, 2.7 * sc, tz);
+    dummy.updateMatrix();
+    leafTrunks.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(tx, 5.4 * sc, tz);
+    dummy.scale.set(sc * 1.15, sc * 0.9, sc * 1.15);
+    dummy.updateMatrix();
+    if (i1 < leafC1.count && pick < 0.65) {
+      leafC1.setMatrixAt(i1++, dummy.matrix);
+    } else if (i2 < leafC2.count) {
+      leafC2.setMatrixAt(i2++, dummy.matrix);
+    } else if (i1 < leafC1.count) {
+      leafC1.setMatrixAt(i1++, dummy.matrix);
+    }
+  });
+  leafTrunks.instanceMatrix.needsUpdate = true;
+  leafC1.instanceMatrix.needsUpdate = true;
+  leafC2.instanceMatrix.needsUpdate = true;
+  parent.add(leafTrunks, leafC1, leafC2);
+
+  // Evergreen pines mixed in
+  const pTrunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.8, 7);
+  const cone1Geo = new THREE.ConeGeometry(1.7, 3.6, 7);
+  const cone2Geo = new THREE.ConeGeometry(1.2, 2.8, 7);
+  const pineMat = sharedMat({ color: '#1f4a33', roughness: 0.88 });
+  const pTrunks = new THREE.InstancedMesh(pTrunkGeo, trunkMat, pineCoords.length);
+  const pc1 = new THREE.InstancedMesh(cone1Geo, pineMat, pineCoords.length);
+  const pc2 = new THREE.InstancedMesh(cone2Geo, pineMat, pineCoords.length);
+  pineCoords.forEach(([tx, tz, sc], i) => {
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(sc);
+    dummy.position.set(tx, 0.9 * sc, tz);
+    dummy.updateMatrix();
+    pTrunks.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(tx, 3.0 * sc, tz);
+    dummy.updateMatrix();
+    pc1.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(tx, 4.9 * sc, tz);
+    dummy.updateMatrix();
+    pc2.setMatrixAt(i, dummy.matrix);
+  });
+  pTrunks.instanceMatrix.needsUpdate = true;
+  pc1.instanceMatrix.needsUpdate = true;
+  pc2.instanceMatrix.needsUpdate = true;
+  parent.add(pTrunks, pc1, pc2);
+
+  // Undergrowth bushes lining the boardwalk
+  const bushGeo = new THREE.DodecahedronGeometry(0.95, 0);
+  const bushMat = sharedMat({ color: '#3b4a2b', roughness: 0.95 });
+  const bushes = new THREE.InstancedMesh(bushGeo, bushMat, bushCoords.length);
+  bushCoords.forEach(([bx, bz, sc], i) => {
+    dummy.rotation.set(0, i * 0.9, 0);
+    dummy.scale.set(sc * 1.2, sc * 0.72, sc * 1.2);
+    dummy.position.set(bx, 0.45 * sc, bz);
+    dummy.updateMatrix();
+    bushes.setMatrixAt(i, dummy.matrix);
+  });
+  bushes.instanceMatrix.needsUpdate = true;
+  parent.add(bushes);
+}
+
+function buildStage04Boardwalk(seed, rng, stageCfg) {
+  isBoardwalkStage = true;
+  stageGroundY = BOARDWALK_DECK_Y;
+  boardwalkWalkables = [];
+  boardwalkObstacles = [];
+  boardwalkGazebos = [];
+  boardwalkTreePos = { x: 0, z: 1.5 };
+
+  const { deckTex, railTex } = getBoardwalkTextures();
+  const mats = {
+    deck: sharedMat({ map: deckTex, color: '#d8cbb8', roughness: 0.92 }),
+    rail: sharedMat({ map: railTex, color: '#c4ab8a', roughness: 0.88 }),
+    cap: sharedMat({ color: '#4d3c2d', roughness: 0.82 }),
+    post: sharedMat({ color: '#7c5d3f', roughness: 0.9 }),
+    roof: sharedMat({ color: '#5c3c28', roughness: 0.86 }),
+    lampPole: sharedMat({ color: '#1f2937', metalness: 0.65, roughness: 0.4 }),
+    lampGlow: sharedMat({ color: '#fff4cf', emissive: '#ffcf66', emissiveIntensity: 1.6 }),
+  };
+
+  // Earthy woodland floor covering the snow ground
+  const forestFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(170, 170),
+    sharedMat({ color: '#2d261c', roughness: 0.98 })
+  );
+  forestFloor.rotation.x = -Math.PI / 2;
+  forestFloor.position.y = 0.04;
+  forestFloor.receiveShadow = true;
+  villageGroup.add(forestFloor);
+
+  // Define the 5 open wooden scenic lookout decks
+  const decks = [
+    { id: 'entry', x: 0, z: 32, halfW: 7, halfD: 5.5 },
+    { id: 'center', x: 0, z: 1.5, halfW: 11, halfD: 9.5 },
+    { id: 'west', x: -30, z: -6, halfW: 8.5, halfD: 8.5 },
+    { id: 'east', x: 30, z: -6, halfW: 8.5, halfD: 8.5 },
+    { id: 'north', x: 0, z: -30.5, halfW: 13.0, halfD: 8.0 },
+  ];
+
+  // Register deck walkables first
+  for (const d of decks) {
+    boardwalkWalkables.push({
+      type: 'rect',
+      x: d.x,
+      z: d.z,
+      halfW: d.halfW,
+      halfD: d.halfD,
+      y: BOARDWALK_DECK_Y,
+    });
+  }
+
+  // Build crisp, straight wooden boardwalk paths connecting the lookout decks
+  const pathDefs = [
+    // South Entry -> Central Grand Tree Lookout (straight N-S)
+    { halfW: 1.9, x1: 0, z1: 26.8, x2: 0, z2: 10.7 },
+    // Center -> West Gazebo Lookout (straight E-W)
+    { halfW: 1.75, x1: -10.7, z1: -1.5, x2: -21.8, z2: -1.5 },
+    // Center -> East High-Platform Lookout (straight E-W)
+    { halfW: 1.75, x1: 10.7, z1: -1.5, x2: 21.8, z2: -1.5 },
+    // Center -> North Scenic Overlook (straight N-S)
+    { halfW: 1.75, x1: 0, z1: -7.7, x2: 0, z2: -22.8 },
+    // Outer loop: West Gazebo -> North Overlook (connects cleanly to North south-west edge)
+    { halfW: 1.6, x1: -22.2, z1: -14.2, x2: -9.5, z2: -22.6 },
+    // Outer loop: East High-Platform -> North Overlook (connects cleanly to North south-east edge)
+    { halfW: 1.6, x1: 22.2, z1: -14.2, x2: 9.5, z2: -22.6 },
+  ];
+
+  const pathSegs = [];
+  for (const pd of pathDefs) {
+    const dx = pd.x2 - pd.x1;
+    const dz = pd.z2 - pd.z1;
+    const totalLen = Math.hypot(dx, dz);
+    const yawAng = Math.atan2(dx, dz);
+    const mx = (pd.x1 + pd.x2) * 0.5;
+    const mz = (pd.z1 + pd.z2) * 0.5;
+
+    const segWalk = { type: 'seg', x1: pd.x1, z1: pd.z1, x2: pd.x2, z2: pd.z2, halfW: pd.halfW, y: BOARDWALK_DECK_Y };
+    boardwalkWalkables.push(segWalk);
+    pathSegs.push(segWalk);
+
+    // Single continuous straight plank slab lowered by 0.014m below decks to eliminate z-fighting
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(pd.halfW * 2, 0.18, totalLen + 0.3),
+      mats.deck
+    );
+    slab.position.set(mx, BOARDWALK_DECK_Y - 0.104, mz);
+    slab.rotation.y = yawAng;
+    slab.receiveShadow = true;
+    villageGroup.add(slab);
+
+    // Independent per-side railing clipping against decks:
+    // guarantees 100% continuous railings with zero gaps and zero overhang into decks!
+    const rx = Math.cos(yawAng) * (pd.halfW - 0.05);
+    const rz = -Math.sin(yawAng) * (pd.halfW - 0.05);
+    const pxPerp = Math.cos(yawAng) * (pd.halfW - 0.25);
+    const pzPerp = -Math.sin(yawAng) * (pd.halfW - 0.25);
+
+    const isInsideAnyDeck = (px, pz, margin = 0.02) =>
+      decks.some((d) => Math.abs(px - d.x) < d.halfW - margin && Math.abs(pz - d.z) < d.halfD - margin);
+
+    // Support pilings along the bridge
+    const pileCount = Math.max(2, Math.round(totalLen / 4.2));
+    for (let p = 1; p < pileCount; p++) {
+      const pt = p / pileCount;
+      const bx = pd.x1 + dx * pt;
+      const bz = pd.z1 + dz * pt;
+      if (isInsideAnyDeck(bx, bz, -0.2)) continue;
+      for (const side of [-1, 1]) {
+        const pile = new THREE.Mesh(new THREE.BoxGeometry(0.18, BOARDWALK_DECK_Y, 0.18), mats.post);
+        pile.position.set(bx + side * pxPerp, BOARDWALK_DECK_Y * 0.5 - 0.08, bz + side * pzPerp);
+        villageGroup.add(pile);
+      }
+    }
+
+    for (const side of [-1, 1]) {
+      const lx1 = pd.x1 + side * rx;
+      const lz1 = pd.z1 + side * rz;
+      const lx2 = pd.x2 + side * rx;
+      const lz2 = pd.z2 + side * rz;
+
+      // Sample finely along this rail line to clip cleanly at every deck boundary
+      const sampleCount = Math.max(24, Math.ceil(totalLen * 8));
+      const runs = [];
+      let inRun = false;
+      let runStart = 0;
+      for (let sIdx = 0; sIdx <= sampleCount; sIdx++) {
+        const t = sIdx / sampleCount;
+        const px = lx1 + (lx2 - lx1) * t;
+        const pz = lz1 + (lz2 - lz1) * t;
+        const outside = !isInsideAnyDeck(px, pz, 0.0);
+        if (outside && !inRun) {
+          inRun = true;
+          runStart = t;
+        } else if (!outside && inRun) {
+          inRun = false;
+          runs.push([runStart, t]);
+        }
+      }
+      if (inRun) runs.push([runStart, 1]);
+
+      for (const [rs, re] of runs) {
+        const rx1 = lx1 + (lx2 - lx1) * rs;
+        const rz1 = lz1 + (lz2 - lz1) * rs;
+        const rx2 = lx1 + (lx2 - lx1) * re;
+        const rz2 = lz1 + (lz2 - lz1) * re;
+        const runLen = Math.hypot(rx2 - rx1, rz2 - rz1);
+        if (runLen < 0.2) continue;
+        const bays = Math.max(1, Math.round(runLen / 2.4));
+        for (let b = 0; b < bays; b++) {
+          const bt1 = b / bays;
+          const bt2 = (b + 1) / bays;
+          const bx1 = rx1 + (rx2 - rx1) * bt1;
+          const bz1 = rz1 + (rz2 - rz1) * bt1;
+          const bx2 = rx1 + (rx2 - rx1) * bt2;
+          const bz2 = rz1 + (rz2 - rz1) * bt2;
+          addRailSegment(villageGroup, bx1, bz1, bx2, bz2, BOARDWALK_DECK_Y, mats, true);
+
+          // Trail lamps strictly outside the outer rail edge (never in the path!)
+          if (side === -1 && b > 0 && b < bays && b % 3 === 1) {
+            const lampX = bx1 - Math.cos(yawAng) * 0.24;
+            const lampZ = bz1 + Math.sin(yawAng) * 0.24;
+            if (!isInsideAnyDeck(lampX, lampZ, -0.8)) {
+              addTrailLamp(villageGroup, lampX, BOARDWALK_DECK_Y, lampZ, mats);
+            }
+          }
+        }
+        // Flush end post right where this rail meets the deck edge
+        const endPost = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.12, 0.13), mats.post);
+        endPost.position.set(rx2, BOARDWALK_DECK_Y + 0.52, rz2);
+        endPost.castShadow = true;
+        villageGroup.add(endPost);
+      }
+    }
+  }
+
+  // Build the 5 open wooden lookout decks + automatic rail openings where boardwalks join
+  for (const d of decks) {
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(d.halfW * 2, 0.2, d.halfD * 2),
+      mats.deck
+    );
+    slab.position.set(d.x, BOARDWALK_DECK_Y - 0.1, d.z);
+    slab.receiveShadow = true;
+    villageGroup.add(slab);
+
+    // Corner deck pilings
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const pile = new THREE.Mesh(new THREE.BoxGeometry(0.24, BOARDWALK_DECK_Y, 0.24), mats.post);
+        pile.position.set(d.x + sx * (d.halfW - 0.35), BOARDWALK_DECK_Y * 0.5 - 0.06, d.z + sz * (d.halfD - 0.35));
+        villageGroup.add(pile);
+      }
+    }
+
+    const edges = [
+      [d.x - d.halfW, d.z - d.halfD, d.x + d.halfW, d.z - d.halfD],
+      [d.x + d.halfW, d.z - d.halfD, d.x + d.halfW, d.z + d.halfD],
+      [d.x + d.halfW, d.z + d.halfD, d.x - d.halfW, d.z + d.halfD],
+      [d.x - d.halfW, d.z + d.halfD, d.x - d.halfW, d.z - d.halfD],
+    ];
+    for (const [ex1, ez1, ex2, ez2] of edges) {
+      const segLen = Math.hypot(ex2 - ex1, ez2 - ez1);
+      // Sample finely along the edge to find exact boardwalk opening intervals (zero missing rail gaps!)
+      const sampleCount = Math.max(12, Math.ceil(segLen * 6));
+      const gaps = [];
+      let inGap = false;
+      let gapStart = 0;
+      for (let sIdx = 0; sIdx <= sampleCount; sIdx++) {
+        const t = sIdx / sampleCount;
+        const px = ex1 + (ex2 - ex1) * t;
+        const pz = ez1 + (ez2 - ez1) * t;
+        const open = pathSegs.some((s) => pointInsideSeg(px, pz, s, 0.06));
+        if (open && !inGap) {
+          inGap = true;
+          gapStart = t;
+        } else if (!open && inGap) {
+          inGap = false;
+          gaps.push([gapStart, t]);
+        }
+      }
+      if (inGap) gaps.push([gapStart, 1]);
+
+      // Convert gap intervals into solid railing runs
+      const runs = [];
+      let cursor = 0;
+      for (const [gs, ge] of gaps) {
+        if (gs - cursor > 0.015) runs.push([cursor, gs]);
+        cursor = ge;
+      }
+      if (1 - cursor > 0.015) runs.push([cursor, 1]);
+
+      for (const [rs, re] of runs) {
+        const rx1 = ex1 + (ex2 - ex1) * rs;
+        const rz1 = ez1 + (ez2 - ez1) * rs;
+        const rx2 = ex1 + (ex2 - ex1) * re;
+        const rz2 = ez1 + (ez2 - ez1) * re;
+        const runLen = Math.hypot(rx2 - rx1, rz2 - rz1);
+        const bays = Math.max(1, Math.round(runLen / 2.4));
+        for (let b = 0; b < bays; b++) {
+          const bt1 = b / bays;
+          const bt2 = (b + 1) / bays;
+          addRailSegment(
+            villageGroup,
+            rx1 + (rx2 - rx1) * bt1,
+            rz1 + (rz2 - rz1) * bt1,
+            rx1 + (rx2 - rx1) * bt2,
+            rz1 + (rz2 - rz1) * bt2,
+            BOARDWALK_DECK_Y,
+            mats,
+            true
+          );
+        }
+        // Always place an end post right at the opening edge
+        const endPost = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.12, 0.13), mats.post);
+        endPost.position.set(rx2, BOARDWALK_DECK_Y + 0.52, rz2);
+        endPost.castShadow = true;
+        villageGroup.add(endPost);
+      }
+    }
+
+    // Subtle trail lamps on outer deck corners only if clear of every connecting boardwalk path
+    const cornerLamps = [
+      [d.x - d.halfW + 0.35, d.z - d.halfD + 0.35],
+      [d.x + d.halfW - 0.35, d.z + d.halfD - 0.35],
+    ];
+    for (const [lx, lz] of cornerLamps) {
+      if (!pathSegs.some((s) => pointInsideSeg(lx, lz, s, -1.2))) {
+        addTrailLamp(villageGroup, lx, BOARDWALK_DECK_Y, lz, mats);
+      }
+    }
+  }
+
+  // Grand Christmas Tree at the Central Lookout Deck!
+  const treePlinth = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.6, 2.8, 0.22, 8),
+    mats.cap
+  );
+  treePlinth.position.set(boardwalkTreePos.x, BOARDWALK_DECK_Y + 0.11, boardwalkTreePos.z);
+  villageGroup.add(treePlinth);
+  boardwalkObstacles.push({ x: boardwalkTreePos.x, z: boardwalkTreePos.z, r: 2.3 });
+  queueTree(
+    villageGroup,
+    boardwalkTreePos.x,
+    BOARDWALK_DECK_Y + 0.22,
+    boardwalkTreePos.z,
+    createRNG(Math.floor(rng() * 1e9)),
+    'low',
+    2.65,
+    110
+  );
+
+  // Gazebos on West Lookout and North Overlook
+  buildWoodGazebo(villageGroup, -30, BOARDWALK_DECK_Y, -6, 3.6, mats);
+  buildWoodGazebo(villageGroup, -7.2, BOARDWALK_DECK_Y, -31.5, 3.0, mats);
+
+  // Wood stairways to higher scenic observation platforms (tucked back with clear front promenade!)
+  buildWoodStairwayToPlatform(villageGroup, 30, -9.8, 5.2, 3.6, BOARDWALK_DECK_Y, 3.85, 'south', mats);
+  buildWoodStairwayToPlatform(villageGroup, 9.0, -33.6, 3.2, 3.2, BOARDWALK_DECK_Y, 3.25, 'west', mats);
+
+  // Lush woodland trees & bushes right around the boardwalks
+  buildWoodlandTrees(villageGroup, rng);
+
+  // Curated Cosmic Orbs across decks, gazebos, elevated platforms & boardwalk bends
+  const orbSpots = [
+    [0, BOARDWALK_DECK_Y + 1.35, -3.5],       // behind Grand Christmas Tree
+    [-6.5, BOARDWALK_DECK_Y + 1.35, 6.2],     // Center SW corner
+    [6.5, BOARDWALK_DECK_Y + 1.35, -2.5],     // Center East side
+    [-30, BOARDWALK_DECK_Y + 1.55, -6],       // inside West Gazebo!
+    [-35, BOARDWALK_DECK_Y + 1.35, -11.5],    // West deck overlook
+    [30, 3.85 + 1.35, -10.5],                 // top of East High Platform!
+    [25.5, BOARDWALK_DECK_Y + 1.35, -2.0],    // East deck base
+    [-7.2, BOARDWALK_DECK_Y + 1.55, -31.5],   // inside North Gazebo!
+    [9.0, 3.25 + 1.35, -33.6],                // top of North High Platform!
+    [0, BOARDWALK_DECK_Y + 1.35, -36.2],      // North Overlook rail
+    [-16.2, BOARDWALK_DECK_Y + 1.35, -1.5],   // West straight boardwalk
+    [16.2, BOARDWALK_DECK_Y + 1.35, -1.5],    // East straight boardwalk
+    [-16.7, BOARDWALK_DECK_Y + 1.35, -19.9],  // NW straight bridge
+    [16.7, BOARDWALK_DECK_Y + 1.35, -19.9],   // NE straight bridge
+  ];
+  for (const [ox, oy, oz] of orbSpots.slice(0, stageCfg.orbCount)) {
+    orbs.push(createFloatingCosmicOrb(ox, oy, oz, rng));
+  }
+  if (orbCountEl) orbCountEl.textContent = '0';
+  if (orbTotalEl) orbTotalEl.textContent = String(orbs.length);
+
+  // Abundant snowballs along the boardwalks and decks (including 5-snowball atom clusters!)
+  const sbSpots = [
+    [-2.5, BOARDWALK_DECK_Y + 1.0, 29.5], [2.5, BOARDWALK_DECK_Y + 1.0, 29.5],
+    [0, BOARDWALK_DECK_Y + 1.0, 21.0], [0, BOARDWALK_DECK_Y + 1.0, 15.5],
+    [-7.5, BOARDWALK_DECK_Y + 1.0, 1.5], [7.5, BOARDWALK_DECK_Y + 1.0, 1.5],
+    [-4.5, BOARDWALK_DECK_Y + 1.0, -5.0], [4.5, BOARDWALK_DECK_Y + 1.0, 7.5],
+    [-24.5, BOARDWALK_DECK_Y + 1.0, -6], [-34.5, BOARDWALK_DECK_Y + 1.0, -1],
+    [30, 3.85 + 1.0, -8.2], [35.0, BOARDWALK_DECK_Y + 1.0, -3.5],
+    [25.5, BOARDWALK_DECK_Y + 1.0, -10.5], [9.0, 3.25 + 1.0, -31.5],
+    [0, BOARDWALK_DECK_Y + 1.0, -25.5], [-10.0, BOARDWALK_DECK_Y + 1.0, -32.0],
+    [0, BOARDWALK_DECK_Y + 1.0, -13.0], [0, BOARDWALK_DECK_Y + 1.0, -18.0],
+  ];
+  for (const [sx, sy, sz] of sbSpots) {
+    spawnSnowballPickup(sx, sy, sz, rng, rng() < 0.35 ? 5 : 1);
+  }
+
+  // Spawn enemies on open lookout decks (never on spawn entry deck)
+  const enemySpots = [
+    [-6.5, -1.5], [6.8, -3.0], [-25.5, -2.0], [26.0, -2.0],
+    [0, -27.5], [-34.0, -9.5], [34.5, -2.5], [0, -5.5],
+  ];
+  for (let r = 0; r < stageCfg.robots; r++) {
+    const [rx, rz] = enemySpots[r % enemySpots.length];
+    const e = createRobotEnemy(rx, rz, rng);
+    e.group.position.y = BOARDWALK_DECK_Y;
+    enemies.push(e);
+  }
+  for (let s = 0; s < stageCfg.snowmen; s++) {
+    const [sx, sz] = enemySpots[(stageCfg.robots + s) % enemySpots.length];
+    const e = createSnowmanEnemy(sx, sz, rng);
+    e.group.position.y = BOARDWALK_DECK_Y;
+    enemies.push(e);
+  }
+
+  scene.add(villageGroup);
+  buildingsEl.textContent = 'Woodland Boardwalk';
+  renderer.shadowMap.needsUpdate = true;
+
+  // Spawn player on the South Entry Deck looking straight down the winding boardwalk!
+  playerPos.set(0, BOARDWALK_DECK_Y + 1.65, 34.5);
+  yaw = 0.0;
+  pitch = -0.02;
+}
+
+// ---------- Stage 06: Holiday Toy Factory ----------
+let _factoryBeltTex = null;
+function getFactoryBeltTexture() {
+  if (_factoryBeltTex) return _factoryBeltTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#1f2937';
+  ctx.fillRect(0, 0, 128, 256);
+  // Ribbed industrial conveyor treads + yellow edge stripes
+  for (let y = 0; y < 256; y += 32) {
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(10, y + 6, 108, 12);
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(10, y + 18, 108, 4);
+  }
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(0, 0, 8, 256);
+  ctx.fillRect(120, 0, 8, 256);
+  _factoryBeltTex = new THREE.CanvasTexture(c);
+  _factoryBeltTex.colorSpace = THREE.SRGBColorSpace;
+  _factoryBeltTex.wrapS = THREE.RepeatWrapping;
+  _factoryBeltTex.wrapT = THREE.RepeatWrapping;
+  return _factoryBeltTex;
+}
+
+function addFactoryWall(parent, x1, z1, x2, z2, wallH, mat, options = {}) {
+  const { windowWidth = 0, windowBottom = 1.35, windowTop = 4.2, doorWidth = 0, doorHeight = 3.2, frameMat, glassMat } = options;
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const len = Math.hypot(dx, dz);
+  if (len < 0.05) return;
+  const thick = 0.34;
+  const yawAng = Math.atan2(dx, dz);
+  const mx = (x1 + x2) * 0.5;
+  const mz = (z1 + z2) * 0.5;
+  const isHorizontal = Math.abs(dz) < Math.abs(dx);
+
+  const pushColliderBox = (ax1, az1, ax2, az2) => {
+    const minX = Math.min(ax1, ax2) - (isHorizontal ? 0 : thick * 0.5);
+    const maxX = Math.max(ax1, ax2) + (isHorizontal ? 0 : thick * 0.5);
+    const minZ = Math.min(az1, az2) - (isHorizontal ? thick * 0.5 : 0);
+    const maxZ = Math.max(az1, az2) + (isHorizontal ? thick * 0.5 : 0);
+    factoryColliders.push({ minX, maxX, minZ, maxZ });
+  };
+
+  if (doorWidth > 0 && doorWidth < len - 0.4) {
+    const sideLen = (len - doorWidth) * 0.5;
+    const ux = dx / len;
+    const uz = dz / len;
+    // Left wall segment
+    const lEndX = x1 + ux * sideLen;
+    const lEndZ = z1 + uz * sideLen;
+    const lm = new THREE.Mesh(new THREE.BoxGeometry(thick, wallH, sideLen), mat);
+    lm.position.set((x1 + lEndX) * 0.5, wallH * 0.5, (z1 + lEndZ) * 0.5);
+    lm.rotation.y = yawAng;
+    lm.receiveShadow = true;
+    parent.add(lm);
+    pushColliderBox(x1, z1, lEndX, lEndZ);
+
+    // Right wall segment
+    const rStartX = x2 - ux * sideLen;
+    const rStartZ = z2 - uz * sideLen;
+    const rm = new THREE.Mesh(new THREE.BoxGeometry(thick, wallH, sideLen), mat);
+    rm.position.set((rStartX + x2) * 0.5, wallH * 0.5, (rStartZ + z2) * 0.5);
+    rm.rotation.y = yawAng;
+    rm.receiveShadow = true;
+    parent.add(rm);
+    pushColliderBox(rStartX, rStartZ, x2, z2);
+
+    // Header lintel above doorway
+    const headH = Math.max(0.2, wallH - doorHeight);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(thick, headH, doorWidth + 0.04), mat);
+    header.position.set(mx, doorHeight + headH * 0.5, mz);
+    header.rotation.y = yawAng;
+    parent.add(header);
+    return;
+  }
+
+  if (windowWidth > 0 && windowWidth < len - 0.6 && frameMat && glassMat) {
+    const sideLen = (len - windowWidth) * 0.5;
+    const ux = dx / len;
+    const uz = dz / len;
+    const lEndX = x1 + ux * sideLen;
+    const lEndZ = z1 + uz * sideLen;
+    const rStartX = x2 - ux * sideLen;
+    const rStartZ = z2 - uz * sideLen;
+
+    // Left & right piers
+    const lm = new THREE.Mesh(new THREE.BoxGeometry(thick, wallH, sideLen), mat);
+    lm.position.set((x1 + lEndX) * 0.5, wallH * 0.5, (z1 + lEndZ) * 0.5);
+    lm.rotation.y = yawAng;
+    parent.add(lm);
+
+    const rm = new THREE.Mesh(new THREE.BoxGeometry(thick, wallH, sideLen), mat);
+    rm.position.set((rStartX + x2) * 0.5, wallH * 0.5, (rStartZ + z2) * 0.5);
+    rm.rotation.y = yawAng;
+    parent.add(rm);
+
+    // Lower sill & upper header
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(thick, windowBottom, windowWidth + 0.04), mat);
+    sill.position.set(mx, windowBottom * 0.5, mz);
+    sill.rotation.y = yawAng;
+    parent.add(sill);
+
+    const topH = Math.max(0.2, wallH - windowTop);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(thick, topH, windowWidth + 0.04), mat);
+    header.position.set(mx, windowTop + topH * 0.5, mz);
+    header.rotation.y = yawAng;
+    parent.add(header);
+
+    // Translucent glass pane + industrial steel mullions revealing the forest outside!
+    const winH = windowTop - windowBottom;
+    const winMidY = windowBottom + winH * 0.5;
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.06, winH, windowWidth), glassMat);
+    glass.position.set(mx, winMidY, mz);
+    glass.rotation.y = yawAng;
+    parent.add(glass);
+
+    // Horizontal & vertical steel mullions
+    const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, windowWidth), frameMat);
+    hBar.position.set(mx, winMidY, mz);
+    hBar.rotation.y = yawAng;
+    parent.add(hBar);
+    const mullionCount = Math.max(2, Math.round(windowWidth / 3.2));
+    for (let m = 0; m <= mullionCount; m++) {
+      const mt = m / mullionCount;
+      const vx = lEndX + (rStartX - lEndX) * mt;
+      const vz = lEndZ + (rStartZ - lEndZ) * mt;
+      const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, winH + 0.1, 0.1), frameMat);
+      vBar.position.set(vx, winMidY, vz);
+      vBar.rotation.y = yawAng;
+      parent.add(vBar);
+    }
+
+    pushColliderBox(x1, z1, x2, z2);
+    return;
+  }
+
+  // Solid wall
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(thick, wallH, len), mat);
+  wall.position.set(mx, wallH * 0.5, mz);
+  wall.rotation.y = yawAng;
+  wall.receiveShadow = true;
+  parent.add(wall);
+  pushColliderBox(x1, z1, x2, z2);
+}
+
+function buildFactoryConveyor(parent, x1, z1, x2, z2, width, speed, rng, mats) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const len = Math.hypot(dx, dz);
+  const mx = (x1 + x2) * 0.5;
+  const mz = (z1 + z2) * 0.5;
+  const yawAng = Math.atan2(dx, dz);
+  const beltY = 0.92;
+
+  const g = new THREE.Group();
+  g.position.set(mx, 0, mz);
+  g.rotation.y = yawAng;
+
+  // Steel frame & legs
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(width + 0.24, 0.22, len + 0.2), mats.steel);
+  frame.position.y = beltY - 0.11;
+  g.add(frame);
+
+  const legCount = Math.max(2, Math.round(len / 4.2));
+  for (let i = 0; i <= legCount; i++) {
+    const lz = -len * 0.5 + (len * i) / legCount;
+    for (const side of [-1, 1]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, beltY - 0.12, 0.16), mats.steel);
+      leg.position.set(side * (width * 0.5 + 0.04), (beltY - 0.12) * 0.5, lz);
+      g.add(leg);
+    }
+  }
+
+  // Animated scrolling rubber belt surface
+  const beltTex = getFactoryBeltTexture().clone();
+  beltTex.needsUpdate = true;
+  beltTex.repeat.set(1, Math.max(2, len * 0.45));
+  const beltMat = new THREE.MeshStandardMaterial({ map: beltTex, roughness: 0.72, metalness: 0.15 });
+  const beltMesh = new THREE.Mesh(new THREE.BoxGeometry(width, 0.06, len), beltMat);
+  beltMesh.position.y = beltY + 0.02;
+  g.add(beltMesh);
+
+  // Side hazard rails
+  for (const side of [-1, 1]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, len), mats.hazard);
+    rail.position.set(side * (width * 0.5 + 0.07), beltY + 0.06, 0);
+    g.add(rail);
+  }
+
+  // Large feeder machine & clear glass drop tube going all the way into the ceiling at source end (-len/2)
+  const ceilH = 6.6;
+  const dropZ = -len * 0.5 + 0.55;
+  const tubeRadius = Math.min(0.68, width * 0.34);
+  const tubeBottomY = beltY + 0.92;
+  const tubeHeight = ceilH - tubeBottomY;
+
+  // Feeder machine cabinet behind the drop tube
+  const feeder = new THREE.Mesh(new THREE.BoxGeometry(width + 0.78, 2.25, 1.35), mats.machine);
+  feeder.position.set(0, 1.125, -len * 0.5 - 0.55);
+  g.add(feeder);
+  const feederCap = new THREE.Mesh(new THREE.BoxGeometry(width + 0.9, 0.18, 1.48), mats.steel);
+  feederCap.position.set(0, 2.34, -len * 0.5 - 0.55);
+  g.add(feederCap);
+  const feederLamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.14, 10, 8),
+    sharedMat({ color: '#86efac', emissive: '#22c55e', emissiveIntensity: 1.8 })
+  );
+  feederLamp.position.set(width * 0.32, 2.52, -len * 0.5 - 0.55);
+  g.add(feederLamp);
+
+  // Horizontal steel support bracket tying the glass tube back to the feeder machine
+  const bracket = new THREE.Mesh(new THREE.BoxGeometry(tubeRadius * 1.6, 0.18, 1.25), mats.steel);
+  bracket.position.set(0, 2.22, -len * 0.5 + 0.05);
+  g.add(bracket);
+
+  // Clear glass vertical drop tube reaching all the way into the ceiling
+  const glassTubeMat = sharedMat({
+    color: '#dbeafe',
+    transparent: true,
+    opacity: 0.28,
+    roughness: 0.08,
+    metalness: 0.15,
+    depthWrite: false,
+  });
+  const glassTube = new THREE.Mesh(
+    new THREE.CylinderGeometry(tubeRadius, tubeRadius, tubeHeight, 20, 1, true),
+    glassTubeMat
+  );
+  glassTube.position.set(0, tubeBottomY + tubeHeight * 0.5, dropZ);
+  g.add(glassTube);
+
+  // Metallic flange rings on the glass tube (bottom nozzle, mid brace, ceiling collar)
+  const collarYs = [tubeBottomY, tubeBottomY + tubeHeight * 0.5, ceilH - 0.06];
+  for (let ci = 0; ci < collarYs.length; ci++) {
+    const cr = ci === 0 ? tubeRadius + 0.08 : ci === 2 ? tubeRadius + 0.18 : tubeRadius + 0.05;
+    const ch = ci === 2 ? 0.22 : 0.12;
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(cr, cr, ch, 20),
+      ci === 0 ? mats.hazard : mats.steel
+    );
+    collar.position.set(0, collarYs[ci], dropZ);
+    g.add(collar);
+  }
+
+  // End machine housing / chute at destination end (+len/2)
+  const chute = new THREE.Mesh(new THREE.BoxGeometry(width + 0.7, 2.35, 1.3), mats.machine);
+  chute.position.set(0, 1.175, len * 0.5 + 0.45);
+  g.add(chute);
+  const chuteOpening = new THREE.Mesh(new THREE.BoxGeometry(width + 0.1, 0.9, 0.12), mats.darkVoid);
+  chuteOpening.position.set(0, beltY + 0.46, len * 0.5 - 0.18);
+  g.add(chuteOpening);
+
+  // Moving toy/gift/gear parts dropping down the clear glass tube and riding the conveyor!
+  const partCount = Math.max(4, Math.round(len / 3.0));
+  const partColors = ['#dc2626', '#16a34a', '#2563eb', '#eab308', '#a855f7', '#ec4899'];
+  const items = [];
+  for (let i = 0; i < partCount; i++) {
+    const kind = i % 3;
+    const pMat = sharedMat({
+      color: partColors[Math.floor(rng() * partColors.length)],
+      roughness: kind === 1 ? 0.22 : 0.6,
+      metalness: kind === 1 ? 0.75 : 0.15,
+    });
+    let mesh;
+    let baseOffsetY = 0;
+    if (kind === 0) {
+      // Wrapped holiday crate / gift box
+      mesh = new THREE.Group();
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.52, 0.62), pMat);
+      box.position.y = 0.26;
+      const rib1 = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.54, 0.11), mats.gold);
+      rib1.position.y = 0.26;
+      const rib2 = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.54, 0.66), mats.gold);
+      rib2.position.y = 0.26;
+      mesh.add(box, rib1, rib2);
+      baseOffsetY = 0;
+    } else if (kind === 1) {
+      // Shiny silver/metallic toy gear cylinder
+      mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10), mats.chrome);
+      baseOffsetY = 0.12;
+    } else {
+      // Oversized glowing ornament part
+      mesh = new THREE.Mesh(new THREE.SphereGeometry(0.30, 12, 10), pMat);
+      baseOffsetY = 0.30;
+    }
+    const baseY = beltY + 0.05 + baseOffsetY;
+    const dropStartY = ceilH - 0.15;
+    const t = i / partCount;
+    mesh.position.set(0, baseY, dropZ + t * (len * 0.5 - dropZ));
+    g.add(mesh);
+    items.push({ mesh, t, spin: kind === 1 ? 1.8 : 0, baseY, dropStartY });
+  }
+
+  parent.add(g);
+
+  // Register AABB collider for feeder machine + conveyor + exit chute
+  const isHoriz = Math.abs(dx) > Math.abs(dz);
+  const halfSpanX = isHoriz ? len * 0.5 + 1.25 : width * 0.5 + 0.42;
+  const halfSpanZ = isHoriz ? width * 0.5 + 0.42 : len * 0.5 + 1.25;
+  factoryColliders.push({
+    minX: mx - halfSpanX,
+    maxX: mx + halfSpanX,
+    minZ: mz - halfSpanZ,
+    maxZ: mz + halfSpanZ,
+  });
+
+  const convRecord = { x1, z1, x2, z2, width, beltTex, items, len, speed, dropZ, dropFrac: 0.15 };
+  factoryConveyors.push(convRecord);
+  return convRecord;
+}
+
+function buildStage06Factory(seed, rng, stageCfg) {
+  isFactoryStage = true;
+  stageGroundY = 0.08;
+  factoryColliders = [];
+  factoryRooms = [];
+  factoryConveyors = [];
+
+  const mats = {
+    floor: sharedMat({ color: '#475569', roughness: 0.85, metalness: 0.12 }),
+    hallFloor: sharedMat({ color: '#334155', roughness: 0.82 }),
+    wall: sharedMat({ color: '#64748b', roughness: 0.88 }),
+    roomWall: sharedMat({ color: '#7c8b9c', roughness: 0.88 }),
+    ceiling: sharedMat({ color: '#1e293b', roughness: 0.92 }),
+    steel: sharedMat({ color: '#1e293b', metalness: 0.72, roughness: 0.35 }),
+    chrome: sharedMat({ color: '#e2e8f0', metalness: 0.88, roughness: 0.18 }),
+    hazard: sharedMat({ color: '#eab308', roughness: 0.55 }),
+    machine: sharedMat({ color: '#991b1b', metalness: 0.45, roughness: 0.45 }),
+    darkVoid: sharedMat({ color: '#090d16', roughness: 0.95 }),
+    gold: sharedMat({ color: '#facc15', metalness: 0.65, roughness: 0.3 }),
+    glass: sharedMat({ color: '#bfdbfe', transparent: true, opacity: 0.24, roughness: 0.1, metalness: 0.2 }),
+    lampGlow: sharedMat({ color: '#fff7ed', emissive: '#fde68a', emissiveIntensity: 1.75 }),
+  };
+
+  const MAIN_H = 6.6;
+  const ROOM_H = 4.6;
+
+  // Define all rooms for floor slabs, ceilings, location labels & minimap
+  const rooms = [
+    { id: 'main', name: 'Factory • Main Assembly Floor', x1: -18, z1: -16, x2: 18, z2: 16, h: MAIN_H, color: '#334155' },
+    { id: 'pack', name: 'Factory • West Packing Room', x1: -32, z1: -14, x2: -18, z2: -2, h: ROOM_H, color: '#475569' },
+    { id: 'lab', name: 'Factory • Ornament Lab', x1: -32, z1: 2, x2: -18, z2: 14, h: ROOM_H, color: '#475569' },
+    { id: 'hall', name: 'Factory • East Corridor', x1: 18, z1: -24, x2: 25, z2: 24, h: ROOM_H, color: '#1e293b' },
+    { id: 'ctrl', name: 'Factory • Control Room', x1: 25, z1: -24, x2: 37, z2: -10, h: ROOM_H, color: '#0f766e' },
+    { id: 'break', name: 'Factory • Elf Workshop', x1: 25, z1: -7, x2: 37, z2: 7, h: ROOM_H, color: '#0f766e' },
+    { id: 'store', name: 'Factory • Gift Storage Vault', x1: 25, z1: 10, x2: 37, z2: 24, h: ROOM_H, color: '#0f766e' },
+  ];
+  factoryRooms = rooms;
+
+  for (const r of rooms) {
+    const rw = r.x2 - r.x1;
+    const rd = r.z2 - r.z1;
+    const cx = (r.x1 + r.x2) * 0.5;
+    const cz = (r.z1 + r.z2) * 0.5;
+    const floorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(rw, 0.16, rd),
+      r.id === 'hall' ? mats.hallFloor : mats.floor
+    );
+    floorMesh.position.set(cx, 0, cz);
+    floorMesh.receiveShadow = true;
+    villageGroup.add(floorMesh);
+
+    const ceilMesh = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.3, 0.24, rd + 0.3), mats.ceiling);
+    ceilMesh.position.set(cx, r.h + 0.12, cz);
+    villageGroup.add(ceilMesh);
+
+    // Overhead industrial pendant lights
+    const lxCount = r.id === 'main' ? 3 : 1;
+    const lzCount = r.id === 'hall' ? 4 : r.id === 'main' ? 2 : 1;
+    for (let ix = 0; ix < lxCount; ix++) {
+      for (let iz = 0; iz < lzCount; iz++) {
+        const lx = r.x1 + ((ix + 0.5) * rw) / lxCount;
+        const lz = r.z1 + ((iz + 0.5) * rd) / lzCount;
+        const fixture = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.65, 0.22, 10), mats.steel);
+        fixture.position.set(lx, r.h - 0.35, lz);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), mats.lampGlow);
+        bulb.position.set(lx, r.h - 0.5, lz);
+        villageGroup.add(fixture, bulb);
+      }
+    }
+  }
+
+  // Steel roof trusses across Main Assembly Floor
+  for (let tz = -12; tz <= 12; tz += 6) {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(35.6, 0.32, 0.28), mats.steel);
+    beam.position.set(0, MAIN_H - 0.25, tz);
+    villageGroup.add(beam);
+  }
+
+  const winOpts = (w, top = 4.2) => ({
+    windowWidth: w,
+    windowBottom: 1.25,
+    windowTop: top,
+    frameMat: mats.steel,
+    glassMat: mats.glass,
+  });
+
+  // Main Factory Floor exterior North & South walls with LARGE panoramic forest windows!
+  addFactoryWall(villageGroup, -18, -16, 18, -16, MAIN_H, mats.wall, winOpts(24, 5.4));
+  addFactoryWall(villageGroup, -18, 16, 18, 16, MAIN_H, mats.wall, winOpts(24, 5.4));
+
+  // West boundary of Main Floor (solid corners + doorways into Packing Room & Ornament Lab)
+  addFactoryWall(villageGroup, -18, -16, -18, -14, MAIN_H, mats.wall);
+  addFactoryWall(villageGroup, -18, -14, -18, -2, MAIN_H, mats.wall, { doorWidth: 3.6, doorHeight: 3.4 });
+  addFactoryWall(villageGroup, -18, -2, -18, 2, MAIN_H, mats.wall);
+  addFactoryWall(villageGroup, -18, 2, -18, 14, MAIN_H, mats.wall, { doorWidth: 3.6, doorHeight: 3.4 });
+  addFactoryWall(villageGroup, -18, 14, -18, 16, MAIN_H, mats.wall);
+
+  // East boundary of Main Floor (connecting to the Long Side Hallway via 2 wide doorways)
+  addFactoryWall(villageGroup, 18, -16, 18, -14, MAIN_H, mats.wall);
+  addFactoryWall(villageGroup, 18, -14, 18, -2, MAIN_H, mats.wall, { doorWidth: 3.8, doorHeight: 3.4 });
+  addFactoryWall(villageGroup, 18, -2, 18, 2, MAIN_H, mats.wall);
+  addFactoryWall(villageGroup, 18, 2, 18, 14, MAIN_H, mats.wall, { doorWidth: 3.8, doorHeight: 3.4 });
+  addFactoryWall(villageGroup, 18, 14, 18, 16, MAIN_H, mats.wall);
+
+  // West Packing Room walls (big exterior forest window on West wall)
+  addFactoryWall(villageGroup, -32, -14, -18, -14, ROOM_H, mats.roomWall, winOpts(7, 3.8));
+  addFactoryWall(villageGroup, -32, -2, -18, -2, ROOM_H, mats.roomWall);
+  addFactoryWall(villageGroup, -32, -14, -32, -2, ROOM_H, mats.roomWall, winOpts(8, 3.8));
+
+  // West Ornament Lab walls (big exterior forest windows on West & South walls)
+  addFactoryWall(villageGroup, -32, 2, -18, 2, ROOM_H, mats.roomWall);
+  addFactoryWall(villageGroup, -32, 14, -18, 14, ROOM_H, mats.roomWall, winOpts(7, 3.8));
+  addFactoryWall(villageGroup, -32, 2, -32, 14, ROOM_H, mats.roomWall, winOpts(8, 3.8));
+
+  // Long East Corridor exterior ends & west stubs (north/south windows looking into forest!)
+  addFactoryWall(villageGroup, 18, -24, 25, -24, ROOM_H, mats.wall, winOpts(4.4, 3.8));
+  addFactoryWall(villageGroup, 18, 24, 25, 24, ROOM_H, mats.wall, winOpts(4.4, 3.8));
+  addFactoryWall(villageGroup, 18, -24, 18, -16, ROOM_H, mats.wall, winOpts(5.0, 3.8));
+  addFactoryWall(villageGroup, 18, 16, 18, 24, ROOM_H, mats.wall, winOpts(5.0, 3.8));
+
+  // East Corridor -> 3 East Rooms divider wall (with doorways into each room)
+  addFactoryWall(villageGroup, 25, -24, 25, -10, ROOM_H, mats.roomWall, { doorWidth: 3.4, doorHeight: 3.2 });
+  addFactoryWall(villageGroup, 25, -10, 25, -7, ROOM_H, mats.roomWall);
+  addFactoryWall(villageGroup, 25, -7, 25, 7, ROOM_H, mats.roomWall, { doorWidth: 3.4, doorHeight: 3.2 });
+  addFactoryWall(villageGroup, 25, 7, 25, 10, ROOM_H, mats.roomWall);
+  addFactoryWall(villageGroup, 25, 10, 25, 24, ROOM_H, mats.roomWall, { doorWidth: 3.4, doorHeight: 3.2 });
+
+  // 3 East Rooms exterior walls (each with forest-facing windows!)
+  // Control Room (NE)
+  addFactoryWall(villageGroup, 25, -24, 37, -24, ROOM_H, mats.roomWall, winOpts(7, 3.8));
+  addFactoryWall(villageGroup, 37, -24, 37, -10, ROOM_H, mats.roomWall, winOpts(8.5, 3.8));
+  addFactoryWall(villageGroup, 25, -10, 37, -10, ROOM_H, mats.roomWall);
+  // Elf Workshop (East Center)
+  addFactoryWall(villageGroup, 25, -7, 37, -7, ROOM_H, mats.roomWall);
+  addFactoryWall(villageGroup, 37, -7, 37, 7, ROOM_H, mats.roomWall, winOpts(8.5, 3.8));
+  addFactoryWall(villageGroup, 25, 7, 37, 7, ROOM_H, mats.roomWall);
+  // Gift Storage Vault (SE)
+  addFactoryWall(villageGroup, 25, 10, 37, 10, ROOM_H, mats.roomWall);
+  addFactoryWall(villageGroup, 37, 10, 37, 24, ROOM_H, mats.roomWall, winOpts(8.5, 3.8));
+  addFactoryWall(villageGroup, 25, 24, 37, 24, ROOM_H, mats.roomWall, winOpts(7, 3.8));
+
+  // Large Moving Conveyor Belts on the Main Assembly Floor!
+  buildFactoryConveyor(villageGroup, -13.5, -5.5, 13.0, -5.5, 2.3, 2.4, rng, mats);
+  buildFactoryConveyor(villageGroup, 13.0, 5.5, -13.5, 5.5, 2.1, 2.1, rng, mats);
+  buildFactoryConveyor(villageGroup, 0, -14.2, 0, -7.8, 1.9, 1.9, rng, mats);
+
+  // Room Props: Festive crates, control consoles, and a Christmas tree in the Elf Workshop!
+  const addCrateStack = (cx, cz, col) => {
+    const cm = sharedMat({ color: col, roughness: 0.72 });
+    villageGroup.add(makeBox(1.5, 1.2, 1.5, cm, cx, 0.68, cz, true));
+    villageGroup.add(makeBox(1.1, 0.9, 1.1, mats.gold, cx, 1.72, cz, true));
+    factoryColliders.push({ minX: cx - 0.85, maxX: cx + 0.85, minZ: cz - 0.85, maxZ: cz + 0.85 });
+  };
+  addCrateStack(-28.5, -11.0, '#b91c1c');
+  addCrateStack(-28.5, -4.5, '#15803d');
+  addCrateStack(-28.5, 11.2, '#1d4ed8');
+  addCrateStack(33.5, 13.0, '#b91c1c');
+  addCrateStack(33.5, 20.5, '#15803d');
+  // Control room console desk
+  villageGroup.add(makeBox(4.8, 1.1, 1.4, mats.steel, 31.5, 0.63, -21.2));
+  villageGroup.add(makeBox(4.2, 0.14, 0.9, sharedMat({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.4 }), 31.5, 1.24, -21.2));
+  factoryColliders.push({ minX: 29.0, maxX: 34.0, minZ: -22.0, maxZ: -20.4 });
+  // Christmas tree in the Elf Workshop!
+  queueTree(villageGroup, 33.0, 0.08, 0, createRNG(Math.floor(rng() * 1e9)), selectedDetail, 1.0, 42);
+
+  // Dense 3D Forest surrounding the factory outside every window!
+  const treeCoords = [];
+  for (let i = 0; i < 165; i++) {
+    const tx = (rng() - 0.5) * 124;
+    const tz = (rng() - 0.5) * 102;
+    if (tx > -34.5 && tx < 39.5 && tz > -26.5 && tz < 26.5) continue;
+    treeCoords.push([tx, tz, 1.0 + rng() * 0.95]);
+  }
+  const dummy = new THREE.Object3D();
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 1.8, 7);
+  const cone1Geo = new THREE.ConeGeometry(1.75, 3.6, 7);
+  const cone2Geo = new THREE.ConeGeometry(1.25, 2.8, 7);
+  const trunkMat = sharedMat({ color: '#452c1e', roughness: 0.9 });
+  const pineMat = sharedMat({ color: '#1b4332', roughness: 0.85 });
+  const snowConeMat = sharedMat({ color: '#cfe0f0', roughness: 0.88 });
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCoords.length);
+  const c1 = new THREE.InstancedMesh(cone1Geo, pineMat, treeCoords.length);
+  const c2 = new THREE.InstancedMesh(cone2Geo, snowConeMat, treeCoords.length);
+  treeCoords.forEach(([tx, tz, sc], i) => {
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(sc);
+    dummy.position.set(tx, 0.9 * sc, tz);
+    dummy.updateMatrix();
+    trunks.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(tx, 3.0 * sc, tz);
+    dummy.updateMatrix();
+    c1.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(tx, 4.9 * sc, tz);
+    dummy.updateMatrix();
+    c2.setMatrixAt(i, dummy.matrix);
+  });
+  trunks.instanceMatrix.needsUpdate = true;
+  c1.instanceMatrix.needsUpdate = true;
+  c2.instanceMatrix.needsUpdate = true;
+  villageGroup.add(trunks, c1, c2);
+
+  // Conveyor belt animation updater (parts drop down clear glass tube from ceiling, then ride belt!)
+  factoryUpdater = {
+    update(elapsed, dt) {
+      for (const conv of factoryConveyors) {
+        conv.beltTex.offset.y = (conv.beltTex.offset.y - conv.speed * dt * 0.45) % 1;
+        const travelSpan = conv.len * 0.5 - conv.dropZ;
+        const dropFrac = conv.dropFrac || 0.15;
+        for (const it of conv.items) {
+          it.t = (it.t + (conv.speed * dt) / (conv.len + 3.2)) % 1;
+          if (it.t < dropFrac) {
+            // Falling inside the clear glass drop tube from ceiling to belt surface
+            const u = it.t / dropFrac;
+            it.mesh.position.z = conv.dropZ;
+            it.mesh.position.y = it.dropStartY + (it.baseY - it.dropStartY) * (u * u);
+          } else {
+            // Riding along the moving conveyor belt into the exit machine chute
+            const u = (it.t - dropFrac) / (1 - dropFrac);
+            it.mesh.position.z = conv.dropZ + u * travelSpan;
+            it.mesh.position.y = it.baseY;
+          }
+          if (it.spin) it.mesh.rotation.y += it.spin * dt;
+        }
+      }
+    },
+  };
+
+  // 16 Cosmic Orbs distributed across the Factory Floor, West Rooms, Long Hallway & East Rooms
+  const orbSpots = [
+    [-12, 1.35, 0], [12, 1.35, 0], [-9, 1.35, -12], [9, 1.35, -12],
+    [-9, 1.35, 11.5], [10, 1.35, 11.5],
+    [-25, 1.35, -8], [-23, 1.35, -11.5],
+    [-25, 1.35, 8], [-23, 1.35, 5],
+    [21.5, 1.35, -19], [21.5, 1.35, 19],
+    [31, 1.35, -16], [31, 1.35, -3.5],
+    [31, 1.35, 4.0], [29.5, 1.35, 18],
+  ];
+  for (const [ox, oy, oz] of orbSpots.slice(0, stageCfg.orbCount)) {
+    orbs.push(createFloatingCosmicOrb(ox, oy, oz, rng));
+  }
+  if (orbCountEl) orbCountEl.textContent = '0';
+  if (orbTotalEl) orbTotalEl.textContent = String(orbs.length);
+
+  // Abundant Snowballs + 5-snowball atom clusters
+  const sbSpots = [
+    [-4, 1.0, 10], [4, 1.0, 10], [-14, 1.0, 0], [14, 1.0, 0],
+    [-6, 1.0, -11], [6, 1.0, -11], [0, 1.0, 0],
+    [-22, 1.0, -8], [-22, 1.0, 8],
+    [21.5, 1.0, -10], [21.5, 1.0, 0], [21.5, 1.0, 10],
+    [29, 1.0, -17], [29, 1.0, 0], [29, 1.0, 17],
+  ];
+  for (const [sx, sy, sz] of sbSpots) {
+    spawnSnowballPickup(sx, sy, sz, rng, rng() < 0.35 ? 5 : 1);
+  }
+
+  // Enemies patrolling the Factory Floor, Corridor & Side Rooms (clear of spawn at (0, 12.5))
+  const enemySpots = [
+    [-11, -11], [11, -11], [-10, 0], [10, 0],
+    [-24, -8], [-24, 8], [21.5, -15], [21.5, 15], [30, -15],
+  ];
+  for (let r = 0; r < stageCfg.robots; r++) {
+    const [rx, rz] = enemySpots[r % enemySpots.length];
+    enemies.push(createRobotEnemy(rx, rz, rng));
+  }
+  for (let s = 0; s < stageCfg.snowmen; s++) {
+    const [sx, sz] = enemySpots[(stageCfg.robots + s) % enemySpots.length];
+    enemies.push(createSnowmanEnemy(sx, sz, rng));
+  }
+
+  scene.add(villageGroup);
+  buildingsEl.textContent = 'Holiday Toy Factory';
+  renderer.shadowMap.needsUpdate = true;
+
+  // Spawn player on the south side of the Main Factory Floor facing the moving conveyor belts & windows!
+  playerPos.set(0, 1.65, 12.5);
+  yaw = 0.0;
+  pitch = 0.0;
+}
+
 // ---------- Build Village Environment (Streets, Plaza, Lamp Posts, Trees) ----------
 function buildVillage(seed) {
   disposeGroup(villageGroup);
@@ -2631,10 +4354,21 @@ function buildVillage(seed) {
   explosions = [];
   activePortal = null;
   fountainUpdater = null;
+  isBoardwalkStage = false;
+  isFactoryStage = false;
+  factoryColliders = [];
+  factoryRooms = [];
+  factoryConveyors = [];
+  factoryUpdater = null;
+  stageGroundY = 0.08;
+  boardwalkWalkables = [];
+  boardwalkObstacles = [];
+  boardwalkGazebos = [];
   plazaCollisionRadius = stageNum === 3 ? 3.65 : 1.35;
   // Powerups only last until the stage is completed
   activePowerups.tripleShot = false;
   activePowerups.powerShot = false;
+  activePowerups.speedBoost = false;
   updatePowerupsUI();
   nearbyDoor = null;
 
@@ -2649,6 +4383,15 @@ function buildVillage(seed) {
   applyAtmosphere(currentTod, currentWeather);
 
   applyPerimeterBackground(seed, stageCfg.bg);
+
+  if (stageCfg.layout === 'boardwalk') {
+    buildStage04Boardwalk(seed, rng, stageCfg);
+    return;
+  }
+  if (stageCfg.layout === 'factory') {
+    buildStage06Factory(seed, rng, stageCfg);
+    return;
+  }
 
   // Streets & Sidewalks
   const roadMat = sharedMat({ color: '#273142', roughness: 0.88 });
@@ -2919,6 +4662,29 @@ function worldToLocal(b, wx, wz) {
 }
 
 function isEnemyBlocked(nx, nz) {
+  if (isFactoryStage) {
+    if (nx < -31.4 || nx > 36.4 || nz < -23.4 || nz > 23.4) return true;
+    for (const c of factoryColliders) {
+      if (nx > c.minX - 0.55 && nx < c.maxX + 0.55 && nz > c.minZ - 0.55 && nz < c.maxZ + 0.55) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (isBoardwalkStage) {
+    for (const obs of boardwalkObstacles) {
+      if (Math.hypot(nx - obs.x, nz - obs.z) < obs.r + 0.55) return true;
+    }
+    let onDeck = false;
+    for (const w of boardwalkWalkables) {
+      if (w.elevated || w.type === 'stair') continue;
+      if (pointInsideWalkable(nx, nz, w, 0.55)) {
+        onDeck = true;
+        break;
+      }
+    }
+    return !onDeck;
+  }
   if (Math.abs(nx) > 54 || Math.abs(nz) > 46) return true;
   if (Math.hypot(nx, nz) < plazaCollisionRadius + 0.2) return true;
   for (const b of buildings) {
@@ -2935,6 +4701,9 @@ function isEnemyBlocked(nx, nz) {
 }
 
 function getFloorHeightAt(wx, wz, currentFootY) {
+  if (isBoardwalkStage) {
+    return getBoardwalkFloorY(wx, wz, currentFootY);
+  }
   for (const b of buildings) {
     if (!b.isTwoStory) continue;
     const dx = wx - b.x;
@@ -2958,6 +4727,33 @@ function getFloorHeightAt(wx, wz, currentFootY) {
 }
 
 function isBlocked(nx, nz) {
+  if (isFactoryStage) {
+    if (nx < -31.6 || nx > 36.6 || nz < -23.6 || nz > 23.6) return true;
+    for (const c of factoryColliders) {
+      if (
+        nx > c.minX - PLAYER_RADIUS &&
+        nx < c.maxX + PLAYER_RADIUS &&
+        nz > c.minZ - PLAYER_RADIUS &&
+        nz < c.maxZ + PLAYER_RADIUS
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (isBoardwalkStage) {
+    for (const obs of boardwalkObstacles) {
+      if (Math.hypot(nx - obs.x, nz - obs.z) < obs.r + PLAYER_RADIUS) return true;
+    }
+    const footY = playerPos.y - 1.65;
+    for (const w of boardwalkWalkables) {
+      if (w.elevated && footY < w.y - 1.1) continue;
+      if (pointInsideWalkable(nx, nz, w, 0.24)) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (Math.abs(nx) > 54 || Math.abs(nz) > 46) return true;
   // Plaza center tree or Stage 03 fountain
   if (Math.hypot(nx, nz) < plazaCollisionRadius) return true;
@@ -2988,6 +4784,26 @@ function isBlocked(nx, nz) {
 }
 
 function getCurrentLocationLabel() {
+  if (isFactoryStage) {
+    const px = playerPos.x;
+    const pz = playerPos.z;
+    for (const r of factoryRooms) {
+      if (px >= r.x1 && px <= r.x2 && pz >= r.z1 && pz <= r.z2) return r.name;
+    }
+    return 'Factory • Industrial Complex';
+  }
+  if (isBoardwalkStage) {
+    const px = playerPos.x;
+    const pz = playerPos.z;
+    const py = playerPos.y - 1.65;
+    if (py > 2.6) return 'Woodland • High Overlook Platform';
+    if (Math.abs(px) < 11 && Math.abs(pz - 1.5) < 9.5) return 'Woodland • Grand Tree Lookout';
+    if (Math.abs(px + 30) < 8.5 && Math.abs(pz + 6) < 8.5) return 'Woodland • West Gazebo Lookout';
+    if (Math.abs(px - 30) < 8.5 && Math.abs(pz + 6) < 8.5) return 'Woodland • East Platform Lookout';
+    if (Math.abs(px) < 13.0 && Math.abs(pz + 30.5) < 8.0) return 'Woodland • North Scenic Overlook';
+    if (Math.abs(px) < 7 && Math.abs(pz - 32) < 5.5) return 'Woodland • South Entry Deck';
+    return 'Woodland • Boardwalk Trail';
+  }
   for (const b of buildings) {
     const { lx, lz } = worldToLocal(b, playerPos.x, playerPos.z);
     if (Math.abs(lx) < b.halfW - 0.1 && Math.abs(lz) < b.halfD - 0.1) {
@@ -3011,31 +4827,111 @@ function renderMinimap() {
   const toY = (wz) => ch / 2 + wz * scaleZ;
 
   mapCtx.clearRect(0, 0, cw, ch);
-  mapCtx.fillStyle = '#0f1b2d';
-  mapCtx.fillRect(0, 0, cw, ch);
+  if (isFactoryStage) {
+    mapCtx.fillStyle = '#0f1f18';
+    mapCtx.fillRect(0, 0, cw, ch);
+    for (const r of factoryRooms) {
+      mapCtx.fillStyle = r.color;
+      mapCtx.strokeStyle = 'rgba(226,232,240,0.45)';
+      mapCtx.lineWidth = 1.2;
+      mapCtx.fillRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+      mapCtx.strokeRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+    }
+    // Conveyor belts in yellow/slate
+    mapCtx.strokeStyle = '#eab308';
+    mapCtx.lineCap = 'butt';
+    for (const cv of factoryConveyors) {
+      mapCtx.lineWidth = Math.max(3, cv.width * scaleX);
+      mapCtx.beginPath();
+      mapCtx.moveTo(toX(cv.x1), toY(cv.z1));
+      mapCtx.lineTo(toX(cv.x2), toY(cv.z2));
+      mapCtx.stroke();
+    }
+  } else if (isBoardwalkStage) {
+    mapCtx.fillStyle = '#18261a';
+    mapCtx.fillRect(0, 0, cw, ch);
 
-  // Streets
-  mapCtx.fillStyle = '#2b3a4f';
-  mapCtx.fillRect(toX(-55), toY(-4.5), 110 * scaleX, 9 * scaleZ);
-  mapCtx.fillRect(toX(-4.5), toY(-46), 9 * scaleX, 92 * scaleZ);
+    // Draw boardwalk segments first
+    mapCtx.strokeStyle = '#9a7b58';
+    mapCtx.lineCap = 'round';
+    for (const w of boardwalkWalkables) {
+      if (w.type === 'seg') {
+        mapCtx.lineWidth = w.halfW * 2 * scaleX;
+        mapCtx.beginPath();
+        mapCtx.moveTo(toX(w.x1), toY(w.z1));
+        mapCtx.lineTo(toX(w.x2), toY(w.z2));
+        mapCtx.stroke();
+      }
+    }
+    // Draw ground-level lookout decks
+    for (const w of boardwalkWalkables) {
+      if (w.type === 'rect' && !w.elevated) {
+        mapCtx.fillStyle = '#7c5d3f';
+        mapCtx.strokeStyle = 'rgba(255,255,255,0.22)';
+        mapCtx.lineWidth = 1;
+        mapCtx.fillRect(toX(w.x - w.halfW), toY(w.z - w.halfD), w.halfW * 2 * scaleX, w.halfD * 2 * scaleZ);
+        mapCtx.strokeRect(toX(w.x - w.halfW), toY(w.z - w.halfD), w.halfW * 2 * scaleX, w.halfD * 2 * scaleZ);
+      }
+    }
+    // Draw stairs & elevated observation platforms
+    for (const w of boardwalkWalkables) {
+      if (w.type === 'stair') {
+        mapCtx.strokeStyle = '#d4b483';
+        mapCtx.lineWidth = w.halfW * 2 * scaleX;
+        mapCtx.beginPath();
+        mapCtx.moveTo(toX(w.x1), toY(w.z1));
+        mapCtx.lineTo(toX(w.x2), toY(w.z2));
+        mapCtx.stroke();
+      } else if (w.type === 'rect' && w.elevated) {
+        mapCtx.fillStyle = '#b48c5e';
+        mapCtx.strokeStyle = '#fde68a';
+        mapCtx.lineWidth = 1;
+        mapCtx.fillRect(toX(w.x - w.halfW), toY(w.z - w.halfD), w.halfW * 2 * scaleX, w.halfD * 2 * scaleZ);
+        mapCtx.strokeRect(toX(w.x - w.halfW), toY(w.z - w.halfD), w.halfW * 2 * scaleX, w.halfD * 2 * scaleZ);
+      }
+    }
+    // Gazebos
+    for (const gz of boardwalkGazebos) {
+      mapCtx.fillStyle = '#5c3c28';
+      mapCtx.strokeStyle = '#fbbf24';
+      mapCtx.lineWidth = 1;
+      mapCtx.beginPath();
+      mapCtx.arc(toX(gz.x), toY(gz.z), gz.radius * scaleX, 0, Math.PI * 2);
+      mapCtx.fill();
+      mapCtx.stroke();
+    }
+    // Grand Christmas Tree marker
+    mapCtx.fillStyle = '#22c55e';
+    mapCtx.beginPath();
+    mapCtx.arc(toX(boardwalkTreePos.x), toY(boardwalkTreePos.z), 3.6, 0, Math.PI * 2);
+    mapCtx.fill();
+  } else {
+    mapCtx.fillStyle = '#0f1b2d';
+    mapCtx.fillRect(0, 0, cw, ch);
 
-  // Town Square
-  mapCtx.fillStyle = '#475569';
-  mapCtx.beginPath();
-  mapCtx.arc(toX(0), toY(0), 3.4 * scaleX, 0, Math.PI * 2);
-  mapCtx.fill();
+    // Streets
+    mapCtx.fillStyle = '#2b3a4f';
+    mapCtx.fillRect(toX(-55), toY(-4.5), 110 * scaleX, 9 * scaleZ);
+    mapCtx.fillRect(toX(-4.5), toY(-46), 9 * scaleX, 92 * scaleZ);
 
-  // Buildings
-  for (const b of buildings) {
-    mapCtx.save();
-    mapCtx.translate(toX(b.x), toY(b.z));
-    mapCtx.rotate(-b.rotY);
-    mapCtx.fillStyle = b.type === 'shop' ? '#0f766e' : b.isTwoStory ? '#4f46e5' : '#334155';
-    mapCtx.strokeStyle = 'rgba(255,255,255,0.28)';
-    mapCtx.lineWidth = 1;
-    mapCtx.fillRect(-b.halfW * scaleX, -b.halfD * scaleZ, b.halfW * 2 * scaleX, b.halfD * 2 * scaleZ);
-    mapCtx.strokeRect(-b.halfW * scaleX, -b.halfD * scaleZ, b.halfW * 2 * scaleX, b.halfD * 2 * scaleZ);
-    mapCtx.restore();
+    // Town Square
+    mapCtx.fillStyle = '#475569';
+    mapCtx.beginPath();
+    mapCtx.arc(toX(0), toY(0), 3.4 * scaleX, 0, Math.PI * 2);
+    mapCtx.fill();
+
+    // Buildings
+    for (const b of buildings) {
+      mapCtx.save();
+      mapCtx.translate(toX(b.x), toY(b.z));
+      mapCtx.rotate(-b.rotY);
+      mapCtx.fillStyle = b.type === 'shop' ? '#0f766e' : b.isTwoStory ? '#4f46e5' : '#334155';
+      mapCtx.strokeStyle = 'rgba(255,255,255,0.28)';
+      mapCtx.lineWidth = 1;
+      mapCtx.fillRect(-b.halfW * scaleX, -b.halfD * scaleZ, b.halfW * 2 * scaleX, b.halfD * 2 * scaleZ);
+      mapCtx.strokeRect(-b.halfW * scaleX, -b.halfD * scaleZ, b.halfW * 2 * scaleX, b.halfD * 2 * scaleZ);
+      mapCtx.restore();
+    }
   }
 
   // Uncollected Cosmic Orbs (bright pulsing purple/gold dots)
@@ -3309,7 +5205,8 @@ function animate() {
   // First-person movement (frozen during Game Over)
   const forward = isGameOver ? 0 : (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
   const strafe = isGameOver ? 0 : (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
-  const speed = (keys.ShiftLeft || keys.ShiftRight ? 8.2 : 4.6) * dt;
+  const speedMult = activePowerups.speedBoost ? 1.55 : 1.0;
+  const speed = (keys.ShiftLeft || keys.ShiftRight ? 8.2 : 4.6) * speedMult * dt;
 
   let moving = false;
   if (forward !== 0 || strafe !== 0) {
@@ -3425,6 +5322,11 @@ function animate() {
     fountainUpdater.update(elapsed, dt);
   }
 
+  // Animate Stage 06 moving factory conveyor belts & parts
+  if (factoryUpdater && factoryUpdater.update) {
+    factoryUpdater.update(elapsed, dt);
+  }
+
   // Animate & collect floating Cosmic Orbs
   for (const orb of orbs) {
     if (orb.collected) continue;
@@ -3487,15 +5389,42 @@ function animate() {
       sp.collected = true;
       sp.mesh.visible = false;
       if (sp.powerup === 'triple-shot') {
+        const replaced = activePowerups.powerShot;
         activePowerups.tripleShot = true;
+        activePowerups.powerShot = false;
         updatePowerupsUI();
         playGameSfx('portal');
-        showOrbToast('🔱 Triple Shot! (3 snowballs, uses 1 ammo — lasts this stage)');
+        showOrbToast(
+          replaced
+            ? '🔱 Triple Shot replaced Power Shot!'
+            : '🔱 Triple Shot! (3 snowballs, uses 1 ammo — lasts this stage)'
+        );
       } else if (sp.powerup === 'power-shot') {
+        const replaced = activePowerups.tripleShot;
         activePowerups.powerShot = true;
+        activePowerups.tripleShot = false;
         updatePowerupsUI();
         playGameSfx('portal');
-        showOrbToast('⚡ Power Shot! (Faster, farther & 2× damage — lasts this stage)');
+        showOrbToast(
+          replaced
+            ? '⚡ Power Shot replaced Triple Shot!'
+            : '⚡ Power Shot! (Faster, farther & 2× damage — lasts this stage)'
+        );
+      } else if (sp.powerup === 'speed-boost') {
+        activePowerups.speedBoost = true;
+        updatePowerupsUI();
+        playGameSfx('portal');
+        showOrbToast('💨 Speed Boost! Move 55% faster (stacks with weapon powerups!)');
+      } else if (sp.powerup === 'heart') {
+        lives = Math.min(4, lives + 1);
+        updateHeartsUI();
+        playGameSfx('pickup');
+        showOrbToast('❤️ +1 Heart!');
+      } else if (sp.powerup === 'golden-heart') {
+        lives = 4;
+        updateHeartsUI();
+        playGameSfx('portal');
+        showOrbToast('💛 Golden Heart! All Lives Restored!');
       } else {
         snowballAmmo += sp.value;
         updateAmmoUI();
@@ -3515,7 +5444,7 @@ function animate() {
     p.mesh.position.x += p.vx * dt;
     p.mesh.position.y += p.vy * dt;
     p.mesh.position.z += p.vz * dt;
-    let remove = p.life <= 0 || p.mesh.position.y < 0.05;
+    let remove = p.life <= 0 || p.mesh.position.y < stageGroundY - 0.03;
     if (!remove) {
       for (const e of enemies) {
         if (!e.alive) continue;
@@ -3576,8 +5505,8 @@ function animate() {
       v.vy -= 5.2 * dt;
       ex.sparkPos[s * 3] += v.vx * dt;
       const ny = ex.sparkPos[s * 3 + 1] + v.vy * dt;
-      if (ny <= 0.08) {
-        ex.sparkPos[s * 3 + 1] = 0.08;
+      if (ny <= stageGroundY + 0.08) {
+        ex.sparkPos[s * 3 + 1] = stageGroundY + 0.08;
         v.vy = Math.abs(v.vy) * 0.35;
         v.vx *= 0.78;
         v.vz *= 0.78;
@@ -3614,7 +5543,16 @@ function animate() {
     const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
 
     let moveSpeed = e.speed;
-    if (e.kind === 'snowman' && distToPlayer < 14 && distToPlayer > 0.1 && !isGameOver) {
+    if (e.kind === 'snowman' && e.wanderTimer > 0) {
+      e.wanderTimer = Math.max(0, e.wanderTimer - dt);
+      e.dirTimer -= dt;
+      if (e.dirTimer <= 0) {
+        const ang = Math.random() * Math.PI * 2;
+        e.vx = Math.cos(ang);
+        e.vz = Math.sin(ang);
+        e.dirTimer = 1.0 + Math.random() * 1.1;
+      }
+    } else if (e.kind === 'snowman' && distToPlayer < 14 && distToPlayer > 0.1 && !isGameOver) {
       e.vx = toPlayerX / distToPlayer;
       e.vz = toPlayerZ / distToPlayer;
       moveSpeed = e.chaseSpeed;
@@ -3638,12 +5576,25 @@ function animate() {
     } else {
       e.x = nx;
       e.z = nz;
-      e.group.position.set(e.x, 0, e.z);
+      e.group.position.set(e.x, isBoardwalkStage ? BOARDWALK_DECK_Y : 0, e.z);
       e.group.rotation.y = Math.atan2(e.vx, e.vz);
     }
 
-    if (!isGameOver && playerPos.y < 3.0 && distToPlayer < e.radius + PLAYER_RADIUS + 0.25) {
+    if (!isGameOver && playerPos.y < stageGroundY + 2.9 && distToPlayer < e.radius + PLAYER_RADIUS + 0.25) {
       damagePlayer();
+      if (e.kind === 'snowman') {
+        // Reverse away from player first, then wander randomly like a robot for ~3 seconds
+        if (Math.hypot(e.vx, e.vz) > 0.05) {
+          e.vx = -e.vx;
+          e.vz = -e.vz;
+        } else {
+          const awayLen = Math.max(0.01, distToPlayer);
+          e.vx = -toPlayerX / awayLen;
+          e.vz = -toPlayerZ / awayLen;
+        }
+        e.wanderTimer = 3.0;
+        e.dirTimer = 1.1 + Math.random() * 0.5;
+      }
     }
   }
 
