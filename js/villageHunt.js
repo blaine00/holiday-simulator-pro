@@ -1835,6 +1835,7 @@ let fireplaceUpdaters = [];
 let enemies = [];
 let snowballPickups = [];
 let projectiles = [];
+let snowballTrails = [];
 let explosions = [];
 let activePortal = null;
 let stageBannerTimer = null;
@@ -3402,6 +3403,8 @@ function throwSnowball() {
       gravity,
       damage,
       life,
+      isPower,
+      trailTimer: 0,
     });
   }
 }
@@ -5189,6 +5192,181 @@ function createProjectorScreenTexture() {
   return tex;
 }
 
+// Realistic procedural city facade texture with real bordered windows, sills, lintels & masonry
+// Inspired by classic limestone, brick, and modern glass curtain-wall buildings
+function createRealisticCityFacadeTex(style, isNight, seedOffset = 0) {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+
+  let s = (1337 + seedOffset * 7919) >>> 0;
+  const nextR = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  if (style === 'modern-glass') {
+    // Sleek steel & reflective curtain-wall glass high-rise
+    ctx.fillStyle = isNight ? '#1c2a3a' : '#425b73';
+    ctx.fillRect(0, 0, 512, 512);
+    const cols = 6;
+    const rows = 5;
+    const cw = 512 / cols;
+    const ch = 512 / rows;
+    for (let r = 0; r < rows; r++) {
+      // Horizontal spandrel panel
+      ctx.fillStyle = isNight ? '#15202b' : '#2d3f52';
+      ctx.fillRect(0, r * ch, 512, ch * 0.24);
+      for (let col = 0; col < cols; col++) {
+        const px = col * cw + 5;
+        const py = r * ch + ch * 0.24 + 4;
+        const pw = cw - 10;
+        const ph = ch * 0.76 - 9;
+        // Subtle sky reflection gradient inside glass
+        const g = ctx.createLinearGradient(px, py, px, py + ph);
+        if (nextR() < (isNight ? 0.34 : 0.14)) {
+          g.addColorStop(0, '#c8b489');
+          g.addColorStop(1, '#6b5e47');
+        } else if (isNight) {
+          g.addColorStop(0, '#2a3d52');
+          g.addColorStop(1, '#121d29');
+        } else {
+          g.addColorStop(0, '#9db7ce');
+          g.addColorStop(0.55, '#627e96');
+          g.addColorStop(1, '#3b5166');
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(px, py, pw, ph);
+        // Thin dark border & center aluminum mullion
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(px, py, pw, ph);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(px + pw * 0.5 - 1.5, py, 3, ph);
+      }
+      // Slim metallic horizontal mullion bar
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(0, r * ch + ch * 0.24 - 2, 512, 3);
+    }
+  } else {
+    // Classic Limestone ('limestone') or Warm Brick ('brick')
+    const isBrick = style === 'brick';
+    const baseHex = isBrick
+      ? (seedOffset % 2 === 0 ? '#8c5340' : '#784c3d')
+      : (seedOffset % 2 === 0 ? '#cbbda3' : '#bfb198');
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle masonry coursing / stone block variation
+    if (isBrick) {
+      for (let y = 0; y < 512; y += 12) {
+        const off = (Math.floor(y / 12) % 2) * 14;
+        for (let x = -14; x < 512; x += 28) {
+          const shade = (nextR() - 0.5) * 20;
+          ctx.fillStyle = shade > 0 ? `rgba(255,235,215,${shade / 240})` : `rgba(25,10,5,${-shade / 160})`;
+          ctx.fillRect(x + off, y, 26, 10);
+        }
+      }
+    } else {
+      ctx.strokeStyle = 'rgba(70,60,46,0.22)';
+      ctx.lineWidth = 1.5;
+      for (let y = 0; y < 512; y += 32) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(512, y);
+        ctx.stroke();
+        const off = (Math.floor(y / 32) % 2) * 32;
+        for (let x = off; x < 512; x += 64) {
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x, y + 32);
+          ctx.stroke();
+        }
+      }
+    }
+
+    const cols = isBrick ? 4 : 4;
+    const rows = 4;
+    const cw = 512 / cols;
+    const ch = 512 / rows;
+
+    for (let r = 0; r < rows; r++) {
+      // Subtle floor cornice band
+      ctx.fillStyle = isBrick ? '#a39684' : '#e2d7c3';
+      ctx.fillRect(0, r * ch, 512, 6);
+      ctx.fillStyle = 'rgba(40,32,24,0.28)';
+      ctx.fillRect(0, r * ch + 6, 512, 4);
+
+      for (let col = 0; col < cols; col++) {
+        const ww = cw * 0.56;
+        const wh = ch * 0.62;
+        const wx = col * cw + (cw - ww) * 0.5;
+        const wy = r * ch + (ch - wh) * 0.52;
+
+        // Recessed window lintel (header) & projecting stone sill
+        const trimCol = isBrick ? '#d6cbb8' : '#e6dcc8';
+        ctx.fillStyle = trimCol;
+        ctx.fillRect(wx - 7, wy - 10, ww + 14, 10);
+        ctx.fillStyle = 'rgba(30,24,18,0.35)';
+        ctx.fillRect(wx - 5, wy, ww + 10, 4);
+        ctx.fillStyle = trimCol;
+        ctx.fillRect(wx - 8, wy + wh, ww + 16, 10);
+        ctx.fillStyle = 'rgba(30,24,18,0.32)';
+        ctx.fillRect(wx - 8, wy + wh + 10, ww + 16, 4);
+
+        // Dark outer window border/casing
+        ctx.fillStyle = '#1f2937';
+        ctx.fillRect(wx - 4, wy - 2, ww + 8, wh + 4);
+
+        // Reflective glass pane (occasionally softly lit warm interior, mostly dark reflective sky/room)
+        const g = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+        const litRoll = nextR();
+        if (litRoll < (isNight ? 0.36 : 0.12)) {
+          g.addColorStop(0, '#d8c398');
+          g.addColorStop(0.65, '#9d8458');
+          g.addColorStop(1, '#5d4d35');
+        } else if (isNight) {
+          g.addColorStop(0, '#273445');
+          g.addColorStop(1, '#0f1722');
+        } else {
+          g.addColorStop(0, '#6a8298');
+          g.addColorStop(0.5, '#3b4e60');
+          g.addColorStop(1, '#24313d');
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(wx, wy, ww, wh);
+
+        // Subtle diagonal glass glare
+        ctx.fillStyle = 'rgba(226,238,255,0.12)';
+        ctx.beginPath();
+        ctx.moveTo(wx, wy + wh * 0.45);
+        ctx.lineTo(wx + ww * 0.55, wy);
+        ctx.lineTo(wx + ww * 0.78, wy);
+        ctx.lineTo(wx, wy + wh * 0.72);
+        ctx.closePath();
+        ctx.fill();
+
+        // Crisp sash/mullion window frame bars (different style for brick vs limestone!)
+        ctx.fillStyle = '#1e242b';
+        // Double-hung horizontal meeting rail
+        ctx.fillRect(wx, wy + wh * 0.48, ww, 5);
+        if (isBrick) {
+          // Multi-pane vertical divider on brick buildings
+          ctx.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
+        }
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function buildStage08City(seed, rng, stageCfg) {
   isCityStage = true;
   stageGroundY = 0.08;
@@ -5197,13 +5375,17 @@ function buildStage08City(seed, rng, stageCfg) {
   customStairs = [];
   customFloorZones = [];
 
+  const isNight = stageCfg.tod === 'night';
   const roadMat = sharedMat({ color: '#1f2937', roughness: 0.9 });
-  const walkMat = sharedMat({ color: '#94a3b8', roughness: 0.85 });
+  const walkMat = sharedMat({ color: '#a8adb3', roughness: 0.88 });
   const stripeMat = sharedMat({ color: '#f8fafc', roughness: 0.8 });
   const plazaMat = sharedMat({ color: '#cbd5e1', roughness: 0.82 });
-  const lampPoleMat = sharedMat({ color: '#0f172a', metalness: 0.72, roughness: 0.35 });
+  const lampPoleMat = sharedMat({ color: '#1f2937', metalness: 0.72, roughness: 0.35 });
   const lampGlowMat = sharedMat({ color: '#fef9c3', emissive: '#fde047', emissiveIntensity: 1.9 });
-  const alleyBrickMat = sharedMat({ color: '#475569', roughness: 0.92 });
+  const stoneTrimMat = sharedMat({ color: '#d4c9b6', roughness: 0.84 });
+  const alleyBrickMat = sharedMat({ color: '#6b4739', roughness: 0.92 });
+  const frameMetalMat = sharedMat({ color: '#1a2028', metalness: 0.6, roughness: 0.42 });
+  const displayGlassMat = sharedMat({ color: '#94b3cc', transparent: true, opacity: 0.38, roughness: 0.08, metalness: 0.35 });
   const doorMat = sharedMat({ color: '#1e293b', metalness: 0.55, roughness: 0.45 });
   const dumpsterMat = sharedMat({ color: '#15803d', roughness: 0.65, metalness: 0.25 });
   const lidMat = sharedMat({ color: '#0f172a', roughness: 0.75 });
@@ -5211,7 +5393,7 @@ function buildStage08City(seed, rng, stageCfg) {
   const floorMat = sharedMat({ color: '#475569', roughness: 0.72 });
   const wallIntMat = sharedMat({ color: '#e2e8f0', roughness: 0.86 });
   const ceilMat = sharedMat({ color: '#cbd5e1', emissive: '#334155', emissiveIntensity: 0.35, roughness: 0.85 });
-  const counterMat = sharedMat({ color: '#78350f', roughness: 0.75 });
+  const counterMat = sharedMat({ color: '#5c3317', roughness: 0.72 });
 
   // Asphalt downtown ground grid
   const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(116, 116), roadMat);
@@ -5249,37 +5431,37 @@ function buildStage08City(seed, rng, stageCfg) {
     villageGroup.add(makeBox(2.2, 0.016, 0.7, stripeMat, 9.8, 0.046, s));
   }
 
-  // Helper: Build a tall skyscraper with a BUILT-IN enterable first-floor shop!
-  const buildCityTowerWithShop = (cfg) => {
-    const { name, x, z, w, d, totalH, towerCol, litCol, signColor, face } = cfg;
+  // Helper: Build a realistic multi-story building with bordered windows & BUILT-IN enterable first-floor shop!
+  const buildCityTowerWithShop = (cfg, idx) => {
+    const { name, x, z, w, d, totalH, style, signColor, face } = cfg;
     const hw = w * 0.5;
     const hd = d * 0.5;
     const shopH = 4.4;
     const upperH = totalH - shopH;
 
-    // 1. Upper skyscraper tower resting directly on top of the shop ceiling (y = shopH .. totalH)
-    const tTex = getSkyscraperWindowTex(towerCol, litCol).clone();
-    tTex.needsUpdate = true;
-    tTex.repeat.set(Math.max(1, Math.round(w / 5.5)), Math.max(2, Math.round(upperH / 9.5)));
+    // 1. Upper architectural tower with realistic framed windows
+    const tTex = createRealisticCityFacadeTex(style, isNight, idx + 1);
+    tTex.repeat.set(Math.max(1, Math.round(w / 10)), Math.max(1, Math.round(upperH / 12)));
     const tMat = sharedMat({
       map: tTex,
-      emissiveMap: tTex,
-      emissive: '#ffffff',
-      emissiveIntensity: stageCfg.tod === 'day' ? 0.25 : 0.74,
-      roughness: 0.44,
-      metalness: 0.32,
+      roughness: style === 'modern-glass' ? 0.28 : 0.78,
+      metalness: style === 'modern-glass' ? 0.55 : 0.1,
     });
     villageGroup.add(makeBox(w, upperH, d, tMat, x, shopH + upperH * 0.5, z));
-    // Cornice ledge between ground-floor shop and upper tower
-    villageGroup.add(makeBox(w + 0.35, 0.38, d + 0.35, alleyBrickMat, x, shopH + 0.14, z));
+
+    // Classical projecting cornice ledges at shop roofline & tower roof
+    const trimMat = style === 'modern-glass' ? frameMetalMat : stoneTrimMat;
+    villageGroup.add(makeBox(w + 0.55, 0.42, d + 0.55, trimMat, x, shopH + 0.18, z));
+    villageGroup.add(makeBox(w + 0.7, 0.55, d + 0.7, trimMat, x, totalH + 0.22, z));
 
     // 2. Built-in ground-floor shop interior (open doorway facing the avenue!)
     villageGroup.add(makeBox(w, 0.16, d, floorMat, x, 0.08, z, false, true));
     villageGroup.add(makeBox(w - 0.1, 0.2, d - 0.1, ceilMat, x, shopH - 0.1, z));
 
-    // Solid side & back walls
-    villageGroup.add(makeBox(0.28, shopH, d, wallIntMat, x - hw + 0.14, shopH * 0.5, z));
-    villageGroup.add(makeBox(0.28, shopH, d, wallIntMat, x + hw - 0.14, shopH * 0.5, z));
+    // Solid side walls (brick facing alleys) & back wall
+    const sideMat = style === 'brick' ? alleyBrickMat : stoneTrimMat;
+    villageGroup.add(makeBox(0.28, shopH, d, sideMat, x - hw + 0.14, shopH * 0.5, z));
+    villageGroup.add(makeBox(0.28, shopH, d, sideMat, x + hw - 0.14, shopH * 0.5, z));
     pushCustomCollider(x - hw, x - hw + 0.28, z - hd, z + hd);
     pushCustomCollider(x + hw - 0.28, x + hw, z - hd, z + hd);
 
@@ -5288,23 +5470,38 @@ function buildStage08City(seed, rng, stageCfg) {
     villageGroup.add(makeBox(w, shopH, 0.28, wallIntMat, x, shopH * 0.5, backZ));
     pushCustomCollider(x - hw, x + hw, backZ - 0.14, backZ + 0.14);
 
-    // Front storefront with wide 3.6m doorway
-    const doorW = Math.min(3.6, w - 2.6);
+    // Realistic framed ground-floor storefront with pilasters, display windows & wide 3.6m doorway
+    const doorW = Math.min(3.6, w - 3.6);
     const sideW = (w - doorW) * 0.5;
-    villageGroup.add(makeBox(sideW, shopH, 0.28, alleyBrickMat, x - hw + sideW * 0.5, shopH * 0.5, frontZ));
-    villageGroup.add(makeBox(sideW, shopH, 0.28, alleyBrickMat, x + hw - sideW * 0.5, shopH * 0.5, frontZ));
-    villageGroup.add(makeBox(doorW + 0.1, 1.0, 0.28, alleyBrickMat, x, shopH - 0.5, frontZ));
+    for (const side of [-1, 1]) {
+      const sx = x + side * (hw - sideW * 0.5);
+      // Lower stone/brick bulkhead under display window
+      villageGroup.add(makeBox(sideW, 0.9, 0.28, sideMat, sx, 0.45, frontZ));
+      // Upper header above display window
+      villageGroup.add(makeBox(sideW, 0.9, 0.28, sideMat, sx, shopH - 0.45, frontZ));
+      // Corner pilaster column (classic NYC look!)
+      villageGroup.add(makeBox(0.55, shopH, 0.42, trimMat, x + side * (hw - 0.28), shopH * 0.5, frontZ));
+      // Recessed display window glass with dark metal border & mullion
+      const winW = Math.max(0.8, sideW - 0.72);
+      const winH = shopH - 1.8;
+      const winX = x + side * (doorW * 0.5 + 0.12 + winW * 0.5);
+      villageGroup.add(makeBox(winW, winH, 0.08, displayGlassMat, winX, 0.9 + winH * 0.5, frontZ));
+      villageGroup.add(makeBox(winW + 0.14, 0.12, 0.16, frameMetalMat, winX, 0.92, frontZ));
+      villageGroup.add(makeBox(winW + 0.14, 0.12, 0.16, frameMetalMat, winX, shopH - 0.92, frontZ));
+      villageGroup.add(makeBox(0.1, winH, 0.16, frameMetalMat, winX, 0.9 + winH * 0.5, frontZ));
+    }
+    villageGroup.add(makeBox(doorW + 0.2, 1.0, 0.28, sideMat, x, shopH - 0.5, frontZ));
     pushCustomCollider(x - hw, x - hw + sideW, frontZ - 0.14, frontZ + 0.14);
     pushCustomCollider(x + hw - sideW, x + hw, frontZ - 0.14, frontZ + 0.14);
 
-    // Glowing built-in shop sign mounted on the cornice facade
-    const signZ = face === 'south' ? z + hd + 0.28 : z - hd - 0.28;
-    const signTex = createSignTexture(name.replace('City • ', ''), signColor, '#fef9c3', '#facc15');
+    // Classic storefront sign mounted cleanly under cornice
+    const signZ = face === 'south' ? z + hd + 0.34 : z - hd - 0.34;
+    const signTex = createSignTexture(name.replace('City • ', ''), signColor, '#fef9c3', '#e2e8f0');
     const sign = new THREE.Mesh(
-      new THREE.BoxGeometry(Math.min(w - 1.0, 7.6), 1.05, 0.18),
+      new THREE.BoxGeometry(Math.min(w - 1.4, 7.2), 0.92, 0.16),
       new THREE.MeshBasicMaterial({ map: signTex })
     );
-    sign.position.set(x, shopH + 0.12, signZ);
+    sign.position.set(x, shopH + 0.2, signZ);
     villageGroup.add(sign);
 
     // Warm interior ceiling light & shop counter
@@ -5319,51 +5516,58 @@ function buildStage08City(seed, rng, stageCfg) {
     orbs.push(createFloatingCosmicOrb(x, 1.35, z, rng));
   };
 
-  // Helper: Populate an alleyway between two lined city buildings with side doors, dumpsters, junk & neon graffiti!
-  const populateAlley = (ax, zStart, zEnd, alleyW) => {
+  // Helper: Populate an alleyway between two lined buildings with a BRICK BACK WALL, side doors, dumpsters, junk & graffiti!
+  const populateAlley = (ax, zStart, zEnd, alleyW, backEnd = 'north') => {
     const minZ = Math.min(zStart, zEnd);
     const maxZ = Math.max(zStart, zEnd);
     const midZ = (minZ + maxZ) * 0.5;
     const leftWallX = ax - alleyW * 0.5 + 0.04;
     const rightWallX = ax + alleyW * 0.5 - 0.04;
 
+    // Solid weathered brick wall blocking the rear end of every back alley!
+    const backWallZ = backEnd === 'north' ? minZ + 0.22 : maxZ - 0.22;
+    villageGroup.add(makeBox(alleyW + 0.4, 4.8, 0.44, alleyBrickMat, ax, 2.4, backWallZ));
+    villageGroup.add(makeBox(alleyW + 0.55, 0.24, 0.58, stoneTrimMat, ax, 4.85, backWallZ));
+    pushCustomCollider(ax - alleyW * 0.5 - 0.2, ax + alleyW * 0.5 + 0.2, backWallZ - 0.25, backWallZ + 0.25);
+
     // Metal side service doors on both alley walls
-    const door1 = makeBox(0.12, 2.3, 1.25, doorMat, leftWallX, 1.2, midZ - 1.8);
-    const door2 = makeBox(0.12, 2.3, 1.25, doorMat, rightWallX, 1.2, midZ + 1.8);
+    const door1 = makeBox(0.12, 2.3, 1.25, doorMat, leftWallX, 1.2, midZ - 1.4);
+    const door2 = makeBox(0.12, 2.3, 1.25, doorMat, rightWallX, 1.2, midZ + 1.4);
     villageGroup.add(door1, door2);
 
     // Green dumpster tucked against the left alley wall
     const dumpX = ax - alleyW * 0.5 + 0.72;
-    const dumpZ = midZ + 1.6;
+    const dumpZ = midZ + 1.2;
     villageGroup.add(makeBox(1.15, 1.12, 2.1, dumpsterMat, dumpX, 0.62, dumpZ));
     villageGroup.add(makeBox(1.22, 0.14, 2.18, lidMat, dumpX, 1.24, dumpZ));
     pushCustomCollider(dumpX - 0.62, dumpX + 0.62, dumpZ - 1.08, dumpZ + 1.08);
 
     // Pile of junk / cardboard & metal crates along the right alley wall
     const junkX = ax + alleyW * 0.5 - 0.62;
-    const junkZ = midZ - 1.9;
+    const junkZ = midZ - 1.5;
     for (let j = 0; j < 4; j++) {
       const jm = sharedMat({ color: junkColors[j % junkColors.length], roughness: 0.9 });
       const jw = 0.55 + rng() * 0.35;
       const jh = 0.42 + rng() * 0.38;
       const jd = 0.55 + rng() * 0.35;
       const ox = (rng() - 0.5) * 0.35;
-      const oz = (rng() - 0.5) * 1.6;
+      const oz = (rng() - 0.5) * 1.4;
       villageGroup.add(makeBox(jw, jh, jd, jm, junkX + ox, jh * 0.5 + 0.08, junkZ + oz));
     }
     pushCustomCollider(junkX - 0.65, junkX + 0.55, junkZ - 1.15, junkZ + 1.15);
 
-    // Randomized neon spray graffiti decals on BOTH alley brick walls (tunnel style!)
-    for (const [gx, rotY, zOff] of [
-      [leftWallX + 0.04, Math.PI / 2, 1.6],
-      [leftWallX + 0.04, Math.PI / 2, -2.9],
-      [rightWallX - 0.04, -Math.PI / 2, -0.4],
-      [rightWallX - 0.04, -Math.PI / 2, 3.0],
+    // Randomized neon spray graffiti decals on BOTH alley brick walls + the brick back wall!
+    for (const [gx, gz, rotY] of [
+      [leftWallX + 0.05, midZ + 1.6, Math.PI / 2],
+      [leftWallX + 0.05, midZ - 2.6, Math.PI / 2],
+      [rightWallX - 0.05, midZ - 0.4, -Math.PI / 2],
+      [rightWallX - 0.05, midZ + 2.8, -Math.PI / 2],
+      [ax, backWallZ + (backEnd === 'north' ? 0.25 : -0.25), backEnd === 'north' ? 0 : Math.PI],
     ]) {
       const gTex = createCityGraffitiTexture(rng);
       const gMat = new THREE.MeshBasicMaterial({ map: gTex, transparent: true, depthWrite: false });
       const decal = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.95), gMat);
-      decal.position.set(gx, 2.0 + (rng() - 0.5) * 0.55, midZ + zOff);
+      decal.position.set(gx, 2.0 + (rng() - 0.5) * 0.45, gz);
       decal.rotation.y = rotY;
       villageGroup.add(decal);
     }
@@ -5374,56 +5578,85 @@ function buildStage08City(seed, rng, stageCfg) {
     villageGroup.add(bulb);
   };
 
-  // 8 Large Multi-Story City Buildings with Built-In Ground-Floor Shops lined along the avenues!
+  // 8 Large Multi-Story City Buildings with REAL Bordered Windows & Built-In Ground-Floor Shops!
   const shopTowers = [
     // North-West block (facing South onto E-W Avenue)
-    { name: 'City • Holiday Bakery', x: -17.5, z: -17.5, w: 11, d: 11, totalH: 22, towerCol: '#1e293b', litCol: '#fde68a', signColor: '#b91c1c', face: 'south' },
-    { name: 'City • Metro Books', x: -33.5, z: -17.5, w: 12, d: 11, totalH: 30, towerCol: '#0f172a', litCol: '#bae6fd', signColor: '#1d4ed8', face: 'south' },
+    { name: 'City • Holiday Bakery', x: -17.5, z: -17.5, w: 11, d: 11, totalH: 22, style: 'limestone', signColor: '#7f1d1d', face: 'south' },
+    { name: 'City • Metro Books', x: -33.5, z: -17.5, w: 12, d: 11, totalH: 30, style: 'brick', signColor: '#1e3a8a', face: 'south' },
     // North-East block (facing South onto E-W Avenue)
-    { name: 'City • Starlight Café', x: 17.5, z: -17.5, w: 11, d: 11, totalH: 28, towerCol: '#1e1b4b', litCol: '#fcd34d', signColor: '#0f766e', face: 'south' },
-    { name: 'City • Toy Emporium', x: 33.5, z: -17.5, w: 12, d: 11, totalH: 34, towerCol: '#172554', litCol: '#fde68a', signColor: '#7e22ce', face: 'south' },
+    { name: 'City • Starlight Café', x: 17.5, z: -17.5, w: 11, d: 11, totalH: 28, style: 'limestone', signColor: '#134e4a', face: 'south' },
+    { name: 'City • Toy Emporium', x: 33.5, z: -17.5, w: 12, d: 11, totalH: 34, style: 'modern-glass', signColor: '#581c87', face: 'south' },
     // South-West block (facing North onto E-W Avenue)
-    { name: 'City • Winter Arcade', x: -17.5, z: 17.5, w: 11, d: 11, totalH: 25, towerCol: '#1e293b', litCol: '#fef08a', signColor: '#7e22ce', face: 'north' },
-    { name: 'City • Alpine Gear', x: -33.5, z: 17.5, w: 12, d: 11, totalH: 32, towerCol: '#0f172a', litCol: '#e0f2fe', signColor: '#0f766e', face: 'north' },
+    { name: 'City • Winter Arcade', x: -17.5, z: 17.5, w: 11, d: 11, totalH: 25, style: 'brick', signColor: '#581c87', face: 'north' },
+    { name: 'City • Alpine Gear', x: -33.5, z: 17.5, w: 12, d: 11, totalH: 32, style: 'modern-glass', signColor: '#134e4a', face: 'north' },
     // South-East block (facing North onto E-W Avenue)
-    { name: 'City • City Cinema', x: 17.5, z: 17.5, w: 11, d: 11, totalH: 26, towerCol: '#1e1b4b', litCol: '#fde047', signColor: '#b91c1c', face: 'north' },
-    { name: 'City • Gift Gallery', x: 33.5, z: 17.5, w: 12, d: 11, totalH: 36, towerCol: '#172554', litCol: '#bae6fd', signColor: '#1d4ed8', face: 'north' },
+    { name: 'City • City Cinema', x: 17.5, z: 17.5, w: 11, d: 11, totalH: 26, style: 'limestone', signColor: '#7f1d1d', face: 'north' },
+    { name: 'City • Gift Gallery', x: 33.5, z: 17.5, w: 12, d: 11, totalH: 36, style: 'brick', signColor: '#1e3a8a', face: 'north' },
   ];
-  for (const st of shopTowers) buildCityTowerWithShop(st);
+  shopTowers.forEach((st, idx) => buildCityTowerWithShop(st, idx));
 
-  // Alleyways directly between each pair of lined-up buildings (4.5m wide!)
-  populateAlley(-25.25, -23, -12, 4.5);
-  populateAlley(25.25, -23, -12, 4.5);
-  populateAlley(-25.25, 12, 23, 4.5);
-  populateAlley(25.25, 12, 23, 4.5);
+  // Alleyways between each pair of buildings, each closed off at the back with a solid brick wall!
+  populateAlley(-25.25, -23, -12, 4.5, 'north');
+  populateAlley(25.25, -23, -12, 4.5, 'north');
+  populateAlley(-25.25, 12, 23, 4.5, 'south');
+  populateAlley(25.25, 12, 23, 4.5, 'south');
 
-  // Solid Outer Perimeter Wall of Tall Lined-Up City Buildings (blocks leaving the area naturally!)
-  const addPerimBlock = (x, z, w, d, h, col, lit) => {
-    const pTex = getSkyscraperWindowTex(col, lit).clone();
-    pTex.needsUpdate = true;
-    pTex.repeat.set(Math.max(1, Math.round(w / 6)), Math.max(2, Math.round(h / 10)));
+  // Solid Outer Perimeter Wall of Tall Realistic City Buildings (blocks leaving the area naturally!)
+  const perimStyles = ['limestone', 'brick', 'modern-glass'];
+  let pIdx = 10;
+  const addPerimBlock = (x, z, w, d, h) => {
+    const st = perimStyles[pIdx % perimStyles.length];
+    const pTex = createRealisticCityFacadeTex(st, isNight, pIdx++);
+    pTex.repeat.set(Math.max(1, Math.round(w / 10)), Math.max(1, Math.round(h / 12)));
     const pMat = sharedMat({
       map: pTex,
-      emissiveMap: pTex,
-      emissive: '#ffffff',
-      emissiveIntensity: stageCfg.tod === 'day' ? 0.22 : 0.65,
-      roughness: 0.48,
-      metalness: 0.28,
+      roughness: st === 'modern-glass' ? 0.28 : 0.8,
+      metalness: st === 'modern-glass' ? 0.55 : 0.1,
     });
     villageGroup.add(makeBox(w, h, d, pMat, x, h * 0.5, z));
+    villageGroup.add(makeBox(w + 0.4, 0.5, d + 0.4, st === 'modern-glass' ? frameMetalMat : stoneTrimMat, x, h + 0.2, z));
     pushCustomCollider(x - w * 0.5, x + w * 0.5, z - d * 0.5, z + d * 0.5);
   };
-  const perimCols = ['#0f172a', '#1e293b', '#1e1b4b', '#172554', '#334155'];
-  const perimLits = ['#fde68a', '#bae6fd', '#fcd34d', '#fef08a'];
-  // North & South lined-up skyline walls (blocking z = ±44)
   for (let px = -46; px <= 46; px += 11.5) {
-    addPerimBlock(px, -45.5, 11.6, 8, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
-    addPerimBlock(px, 45.5, 11.6, 8, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
+    addPerimBlock(px, -45.5, 11.6, 8, 22 + rng() * 20);
+    addPerimBlock(px, 45.5, 11.6, 8, 22 + rng() * 20);
   }
-  // West & East lined-up skyline walls (blocking x = ±46)
   for (let pz = -36; pz <= 36; pz += 12) {
-    addPerimBlock(-46.5, pz, 8, 12.1, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
-    addPerimBlock(46.5, pz, 8, 12.1, 22 + rng() * 20, perimCols[Math.floor(rng() * perimCols.length)], perimLits[Math.floor(rng() * perimLits.length)]);
+    addPerimBlock(-46.5, pz, 8, 12.1, 22 + rng() * 20);
+    addPerimBlock(46.5, pz, 8, 12.1, 22 + rng() * 20);
+  }
+
+  // Small Sidewalk Street Trees in Square Metal Grates (just like the reference photo!)
+  const grateMat = sharedMat({ color: '#334155', metalness: 0.65, roughness: 0.45 });
+  const barkMat = sharedMat({ color: '#4a3b2c', roughness: 0.92 });
+  const leafMat1 = sharedMat({ color: '#2f5d38', roughness: 0.88, flatShading: true });
+  const leafMat2 = sharedMat({ color: '#457343', roughness: 0.88, flatShading: true });
+  const streetTreeSpots = [
+    [-12.5, -10.0], [-25.0, -10.0], [12.5, -10.0], [25.0, -10.0],
+    [-12.5, 10.0], [-25.0, 10.0], [12.5, 10.0], [25.0, 10.0],
+    [-10.0, -16.0], [-10.0, 16.0], [10.0, -16.0], [10.0, 16.0],
+  ];
+  for (const [tx, tz] of streetTreeSpots) {
+    const tGroup = new THREE.Group();
+    tGroup.position.set(tx, 0.14, tz);
+    // Flush square metal tree grate
+    tGroup.add(makeBox(1.55, 0.04, 1.55, grateMat, 0, 0.01, 0));
+    // Slender trunk
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 2.35, 7), barkMat);
+    trunk.position.y = 1.18;
+    trunk.castShadow = true;
+    tGroup.add(trunk);
+    // Airy layered small deciduous canopy
+    const c1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.88, 0), leafMat1);
+    c1.position.set(0, 2.75, 0);
+    c1.scale.set(1.15, 0.85, 1.15);
+    const c2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.68, 0), leafMat2);
+    c2.position.set(0.35, 3.25, 0.2);
+    const c3 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.62, 0), leafMat1);
+    c3.position.set(-0.32, 3.1, -0.22);
+    tGroup.add(c1, c2, c3);
+    villageGroup.add(tGroup);
+    pushCustomCollider(tx - 0.35, tx + 0.35, tz - 0.35, tz + 0.35);
   }
 
   // Streetlamps lining the main avenues
@@ -6007,6 +6240,7 @@ function buildVillage(seed) {
   enemies = [];
   snowballPickups = [];
   projectiles = [];
+  snowballTrails = [];
   explosions = [];
   activePortal = null;
   fountainUpdater = null;
@@ -7267,6 +7501,25 @@ function animate() {
     p.mesh.position.x += p.vx * dt;
     p.mesh.position.y += p.vy * dt;
     p.mesh.position.z += p.vz * dt;
+    // Fading trail of glowing blue snowball copies when Power Shot is active!
+    if (p.isPower) {
+      p.trailTimer -= dt;
+      if (p.trailTimer <= 0) {
+        p.trailTimer = 0.022;
+        const ghostMat = new THREE.MeshBasicMaterial({
+          color: '#60a5fa',
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        });
+        const ghost = new THREE.Mesh(_snowballGeo, ghostMat);
+        ghost.position.copy(p.mesh.position);
+        const startScale = p.mesh.scale.x * 0.96;
+        ghost.scale.setScalar(startScale);
+        villageGroup.add(ghost);
+        snowballTrails.push({ mesh: ghost, mat: ghostMat, age: 0, duration: 0.36, startScale });
+      }
+    }
     let remove = p.life <= 0 || p.mesh.position.y < stageGroundY - 0.03;
     if (!remove) {
       for (const e of enemies) {
@@ -7310,6 +7563,20 @@ function animate() {
     if (remove) {
       villageGroup.remove(p.mesh);
       projectiles.splice(i, 1);
+    }
+  }
+
+  // Update fading Power Shot snowball trails
+  for (let i = snowballTrails.length - 1; i >= 0; i--) {
+    const tr = snowballTrails[i];
+    tr.age += dt;
+    const f = Math.max(0, 1 - tr.age / tr.duration);
+    tr.mat.opacity = f * 0.72;
+    tr.mesh.scale.setScalar(tr.startScale * (0.58 + 0.42 * f));
+    if (tr.age >= tr.duration) {
+      villageGroup.remove(tr.mesh);
+      tr.mat.dispose();
+      snowballTrails.splice(i, 1);
     }
   }
 
