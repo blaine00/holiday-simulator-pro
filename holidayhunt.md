@@ -32,7 +32,13 @@ A first-person 3D holiday exploration and snowball-combat game built into **Holi
 | **11** | Forest with Wooden Huts *(Misty)* | Pine Forest | Night | Foggy | 16 | 6 | 7 |
 | **12** | Grand Hotel Lobby & Conference Wing | Pine Forest | Day | Clear | 16 | 5 | 4 |
 | **13** | Grand Hotel Lobby & Conference Wing | Pine Forest | Night | Snowing | 16 | 6 | 5 |
-| **14–20** | Randomized Christmas Village | Random | Random | Random | 17 | `1 + stage` | `1 + stage` |
+| **14** | Holiday Multiplex Movie Theater | Mountains | Night | Clear | 16 | 5 | 4 |
+| **15** | Holiday Multiplex Movie Theater *(Snowy)* | Mountains | Night | Snowing | 16 | 7 | 5 |
+| **16** | Modern Decorated Neighborhood | Pine Forest | Night | Snowing | 16 | 6 | 4 |
+| **17** | Modern Decorated Neighborhood *(Dusk)* | Pine Forest | Dusk | Clear | 16 | 7 | 5 |
+| **18** | Galleria Glass-Roof Mall *(2 Floors + Ice Rink)* | Pine Forest | Day | Clear | 18 | 7 | 5 |
+| **19** | Galleria Glass-Roof Mall *(Night Snowy)* | Pine Forest | Night | Snowing | 18 | 8 | 6 |
+| **20** | Grand Deep-Sea Aquarium *(Underwater Glass Tunnel)* | Ocean Island | Night | Clear | 20 | 8 | 6 |
 
 ---
 
