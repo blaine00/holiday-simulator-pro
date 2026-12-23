@@ -1892,73 +1892,69 @@ function createFloatingGiftBox(x, baseY, z, rng) {
     transparent: true,
     opacity: 1,
   });
-  // Glowing golden light radiating from inside the empty open box!
-  const glowMat = new THREE.MeshBasicMaterial({
-    color: '#fef08a',
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const beamMat = new THREE.MeshBasicMaterial({
-    color: '#fde68a',
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-
   const group = new THREE.Group();
   group.position.set(x, baseY, z);
 
-  // Hollow open-top base box matching generatePresents() in decorationsGenerator.js
-  // (4 separate walls + bottom slab + dark interior pad so it looks truly empty when opened!)
+  // Hollow open-top base box with 4 bottom-hinged walls (folds outward when hit!)
   const wallT = 0.045;
   const bottom = new THREE.Mesh(new THREE.BoxGeometry(w, wallT, d), wrapMat);
   bottom.position.y = wallT * 0.5;
-  const wallF = new THREE.Mesh(new THREE.BoxGeometry(w, h, wallT), wrapMat);
-  wallF.position.set(0, h * 0.5, d * 0.5 - wallT * 0.5);
-  const wallB = new THREE.Mesh(new THREE.BoxGeometry(w, h, wallT), wrapMat);
-  wallB.position.set(0, h * 0.5, -d * 0.5 + wallT * 0.5);
-  const wallL = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d - wallT * 2), wrapMat);
-  wallL.position.set(-w * 0.5 + wallT * 0.5, h * 0.5, 0);
-  const wallR = new THREE.Mesh(new THREE.BoxGeometry(wallT, h, d - wallT * 2), wrapMat);
-  wallR.position.set(w * 0.5 - wallT * 0.5, h * 0.5, 0);
+  bottom.castShadow = true;
+  bottom.receiveShadow = true;
   const innerPad = new THREE.Mesh(new THREE.PlaneGeometry(w - wallT * 2, d - wallT * 2), innerMat);
   innerPad.rotation.x = -Math.PI / 2;
   innerPad.position.y = wallT + 0.005;
-  for (const wall of [bottom, wallF, wallB, wallL, wallR]) {
-    wall.castShadow = true;
-    wall.receiveShadow = true;
-  }
-  group.add(bottom, wallF, wallB, wallL, wallR, innerPad);
+  group.add(bottom, innerPad);
 
-  // Side ribbons stopping at the rim so the top stays completely open
   const ribW = Math.min(w, d) * 0.14;
   const ribThick = 0.016;
-  const ribF = new THREE.Mesh(new THREE.BoxGeometry(ribW, h, ribThick), ribMat);
-  ribF.position.set(0, h * 0.5, d * 0.5 + ribThick * 0.5);
-  const ribB = ribF.clone();
-  ribB.position.z = -d * 0.5 - ribThick * 0.5;
-  const ribL = new THREE.Mesh(new THREE.BoxGeometry(ribThick, h, ribW), ribMat);
-  ribL.position.set(-w * 0.5 - ribThick * 0.5, h * 0.5, 0);
-  const ribR = ribL.clone();
-  ribR.position.x = w * 0.5 + ribThick * 0.5;
-  group.add(ribF, ribB, ribL, ribR);
+  const wallH = Math.max(0.1, h - wallT);
 
-  // Inner glowing floor light & upward light shaft (activates as soon as lid pops off!)
-  const innerGlow = new THREE.Mesh(new THREE.PlaneGeometry(w - wallT * 2.2, d - wallT * 2.2), glowMat);
-  innerGlow.rotation.x = -Math.PI / 2;
-  innerGlow.position.y = wallT + 0.025;
-  const beamH = h * 2.1;
-  const lightBeam = new THREE.Mesh(
-    new THREE.CylinderGeometry(Math.max(w, d) * 0.62, Math.min(w, d) * 0.36, beamH, 16, 1, true),
-    beamMat
-  );
-  lightBeam.position.y = h * 0.65 + beamH * 0.5;
-  group.add(innerGlow, lightBeam);
+  // Front wall hinge (+Z edge, rotates +X to fold outward)
+  const hingeF = new THREE.Group();
+  hingeF.position.set(0, wallT, d * 0.5 - wallT * 0.5);
+  const wallF = new THREE.Mesh(new THREE.BoxGeometry(w, wallH, wallT), wrapMat);
+  wallF.position.set(0, wallH * 0.5, 0);
+  const ribF = new THREE.Mesh(new THREE.BoxGeometry(ribW, wallH, ribThick), ribMat);
+  ribF.position.set(0, wallH * 0.5, wallT * 0.5 + ribThick * 0.5);
+  wallF.castShadow = true;
+  wallF.receiveShadow = true;
+  hingeF.add(wallF, ribF);
+
+  // Back wall hinge (-Z edge, rotates -X to fold outward)
+  const hingeB = new THREE.Group();
+  hingeB.position.set(0, wallT, -d * 0.5 + wallT * 0.5);
+  const wallB = new THREE.Mesh(new THREE.BoxGeometry(w, wallH, wallT), wrapMat);
+  wallB.position.set(0, wallH * 0.5, 0);
+  const ribB = new THREE.Mesh(new THREE.BoxGeometry(ribW, wallH, ribThick), ribMat);
+  ribB.position.set(0, wallH * 0.5, -wallT * 0.5 - ribThick * 0.5);
+  wallB.castShadow = true;
+  wallB.receiveShadow = true;
+  hingeB.add(wallB, ribB);
+
+  // Left wall hinge (-X edge, rotates +Z to fold outward)
+  const hingeL = new THREE.Group();
+  hingeL.position.set(-w * 0.5 + wallT * 0.5, wallT, 0);
+  const wallL = new THREE.Mesh(new THREE.BoxGeometry(wallT, wallH, d - wallT * 2), wrapMat);
+  wallL.position.set(0, wallH * 0.5, 0);
+  const ribL = new THREE.Mesh(new THREE.BoxGeometry(ribThick, wallH, ribW), ribMat);
+  ribL.position.set(-wallT * 0.5 - ribThick * 0.5, wallH * 0.5, 0);
+  wallL.castShadow = true;
+  wallL.receiveShadow = true;
+  hingeL.add(wallL, ribL);
+
+  // Right wall hinge (+X edge, rotates -Z to fold outward)
+  const hingeR = new THREE.Group();
+  hingeR.position.set(w * 0.5 - wallT * 0.5, wallT, 0);
+  const wallR = new THREE.Mesh(new THREE.BoxGeometry(wallT, wallH, d - wallT * 2), wrapMat);
+  wallR.position.set(0, wallH * 0.5, 0);
+  const ribR = new THREE.Mesh(new THREE.BoxGeometry(ribThick, wallH, ribW), ribMat);
+  ribR.position.set(wallT * 0.5 + ribThick * 0.5, wallH * 0.5, 0);
+  wallR.castShadow = true;
+  wallR.receiveShadow = true;
+  hingeR.add(wallR, ribR);
+
+  group.add(hingeF, hingeB, hingeL, hingeR);
 
   // Separate Lid Group matching decorationsGenerator.js (cap + cross ribbons + 4-loop bow)
   const lidGroup = new THREE.Group();
@@ -1991,11 +1987,13 @@ function createFloatingGiftBox(x, baseY, z, rng) {
   giftBoxes.push({
     group,
     lidGroup,
+    hingeF,
+    hingeB,
+    hingeL,
+    hingeR,
     wrapMat,
     innerMat,
     ribMat,
-    glowMat,
-    beamMat,
     x,
     z,
     baseY,
@@ -2017,6 +2015,10 @@ function createFloatingGiftBox(x, baseY, z, rng) {
 
 function openGiftBox(gb) {
   if (gb.opened) return;
+  if (gb.carriedBy) {
+    gb.carriedBy.carryingGift = null;
+    gb.carriedBy = null;
+  }
   gb.opened = true;
   gb.openAge = 0;
   gb.lidVy = 5.2 + Math.random() * 1.4;
@@ -2157,6 +2159,13 @@ function spawnStageGiftBoxes(layout, rng) {
   }
   for (const [gx, gy, gz] of spots) {
     createFloatingGiftBox(gx, gy, gz, rng);
+  }
+  // Spawn 2 cheeky Raccoon bandits near the stage's gift boxes!
+  for (let ri = 0; ri < 2; ri++) {
+    const sp = spots[ri % spots.length];
+    const rx = sp[0] + (ri === 0 ? 2.4 : -2.4);
+    const rz = sp[2] + (ri === 0 ? 1.8 : -1.8);
+    enemies.push(createRaccoonEnemy(rx, rz, rng));
   }
 }
 
@@ -2774,38 +2783,157 @@ function spawnPortal() {
   );
 }
 
-// ---------- Enemies: Evil Robots & Evil Snowmen ----------
+// ---------- Enemies: Evil Robots (Sprite-Sheet Tank-Tread Design) & Evil Snowmen ----------
+let _robotTreadTex = null;
+function getRobotTreadTexture() {
+  if (_robotTreadTex) return _robotTreadTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(0, 0, 64, 128);
+  // Alternating ribbed silver & dark steel tank tread links
+  for (let y = 0; y < 128; y += 16) {
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(2, y + 2, 60, 9);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(2, y + 11, 60, 5);
+  }
+  _robotTreadTex = new THREE.CanvasTexture(c);
+  _robotTreadTex.colorSpace = THREE.SRGBColorSpace;
+  _robotTreadTex.wrapS = THREE.RepeatWrapping;
+  _robotTreadTex.wrapT = THREE.RepeatWrapping;
+  _robotTreadTex.repeat.set(1, 3.2);
+  _robotTreadTex.userData.shared = true;
+  return _robotTreadTex;
+}
+
 function createRobotEnemy(x, z, rng) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
-  // Shiny polished silver chassis & chrome limbs
-  const bodyMat = sharedMat({
-    color: '#e2e8f0',
+
+  // Shiny brushed silver chassis matching the sprite sheet
+  const silverMat = sharedMat({
+    color: '#d8dee9',
     emissive: '#334155',
     emissiveIntensity: 0.16,
-    metalness: 0.88,
-    roughness: 0.16,
+    metalness: 0.85,
+    roughness: 0.2,
   });
-  const limbMat = sharedMat({
-    color: '#cbd5e1',
-    emissive: '#1e293b',
-    emissiveIntensity: 0.12,
-    metalness: 0.82,
-    roughness: 0.22,
+  const darkMetalMat = sharedMat({
+    color: '#1e293b',
+    metalness: 0.65,
+    roughness: 0.42,
   });
-  const eyeMat = sharedMat({ color: '#ff3b30', emissive: '#ef4444', emissiveIntensity: 2.2, roughness: 0.2 });
+  const yellowMat = sharedMat({
+    color: '#facc15',
+    emissive: '#eab308',
+    emissiveIntensity: 0.28,
+    roughness: 0.45,
+    metalness: 0.35,
+  });
+  const visorMat = sharedMat({
+    color: '#ff2e2e',
+    emissive: '#ef4444',
+    emissiveIntensity: 2.3,
+    roughness: 0.18,
+  });
+  const visorCenterMat = sharedMat({
+    color: '#7f1d1d',
+    emissive: '#991b1b',
+    emissiveIntensity: 1.4,
+    roughness: 0.25,
+  });
+  const treadMat = sharedMat({
+    map: getRobotTreadTexture(),
+    metalness: 0.55,
+    roughness: 0.42,
+  });
 
-  g.add(makeBox(0.8, 0.95, 0.55, bodyMat, 0, 1.05, 0, true));
-  g.add(makeBox(0.62, 0.52, 0.52, bodyMat, 0, 1.82, 0, true));
-  g.add(makeBox(0.46, 0.14, 0.08, eyeMat, 0, 1.86, 0.26));
-  g.add(makeBox(0.18, 0.62, 0.18, limbMat, -0.52, 1.15, 0));
-  g.add(makeBox(0.18, 0.62, 0.18, limbMat, 0.52, 1.15, 0));
-  g.add(makeBox(0.22, 0.58, 0.22, limbMat, -0.22, 0.29, 0));
-  g.add(makeBox(0.22, 0.58, 0.22, limbMat, 0.22, 0.29, 0));
-  const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.36, 6), limbMat);
-  ant.position.set(0, 2.24, 0);
-  const antTip = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), eyeMat);
-  antTip.position.set(0, 2.44, 0);
+  // Blinking red/green antenna bulb material (unique per robot so they blink out of phase!)
+  const blinkPhase = rng() * Math.PI * 2;
+  const antMat = new THREE.MeshStandardMaterial({
+    color: '#ef4444',
+    emissive: '#ef4444',
+    emissiveIntensity: 2.4,
+    roughness: 0.2,
+  });
+
+  // 1. Twin animated tank treads (left & right) with rounded ends and 4 rotating road wheels
+  const wheelMeshes = [];
+  const treadW = 0.32;
+  const treadH = 0.4;
+  const treadLen = 1.05;
+  const wheelGeo = new THREE.CylinderGeometry(0.145, 0.145, 0.08, 10);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const endCapGeo = new THREE.CylinderGeometry(treadH * 0.5, treadH * 0.5, treadW, 12);
+  endCapGeo.rotateZ(Math.PI / 2);
+
+  for (const side of [-1, 1]) {
+    const tx = side * 0.56;
+    const tGroup = new THREE.Group();
+    tGroup.position.set(tx, treadH * 0.5, 0);
+
+    // Flat top/bottom scrolling tread belt box
+    const beltBody = new THREE.Mesh(new THREE.BoxGeometry(treadW, treadH, treadLen), treadMat);
+    beltBody.castShadow = true;
+    tGroup.add(beltBody);
+
+    // Rounded front & rear sprocket drums
+    const capF = new THREE.Mesh(endCapGeo, treadMat);
+    capF.position.z = treadLen * 0.5;
+    const capB = new THREE.Mesh(endCapGeo, treadMat);
+    capB.position.z = -treadLen * 0.5;
+    tGroup.add(capF, capB);
+
+    // 4 bright silver rotating road wheels along the outer face
+    for (let wIdx = 0; wIdx < 4; wIdx++) {
+      const wz = -treadLen * 0.42 + (wIdx / 3) * (treadLen * 0.84);
+      const wheel = new THREE.Mesh(wheelGeo, silverMat);
+      wheel.position.set(side * (treadW * 0.5 + 0.01), 0, wz);
+      tGroup.add(wheel);
+      wheelMeshes.push(wheel);
+    }
+
+    // Inner axle strut connecting tread to lower torso
+    const axle = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.18, 0.42), darkMetalMat);
+    axle.position.set(-side * 0.18, 0.04, 0);
+    tGroup.add(axle);
+
+    g.add(tGroup);
+  }
+
+  // 2. Narrower brushed silver torso between the treads
+  g.add(makeBox(0.68, 0.72, 0.56, silverMat, 0, 0.68, 0, true));
+
+  // Front yellow ribbed cone/accordion vent (matches sprite sheet front & side profiles!)
+  const ventRecess = makeBox(0.46, 0.46, 0.06, darkMetalMat, 0, 0.54, 0.27);
+  g.add(ventRecess);
+  for (let r = 0; r < 4; r++) {
+    const rw = 0.42 - r * 0.085;
+    const rib = makeBox(rw, 0.085, 0.1, yellowMat, 0, 0.37 + r * 0.105, 0.31);
+    g.add(rib);
+  }
+
+  // Back recessed vent plate
+  g.add(makeBox(0.36, 0.24, 0.06, darkMetalMat, 0, 0.46, -0.27));
+  g.add(makeBox(0.28, 0.08, 0.08, silverMat, 0, 0.46, -0.29));
+
+  // 3. Wider forward-projecting rectangular silver head (overhangs torso just like side sprites!)
+  g.add(makeBox(0.84, 0.48, 0.94, silverMat, 0, 1.28, 0.2, true));
+
+  // Glowing horizontal red visor on the front face + darker center bridge + slight side wrap
+  g.add(makeBox(0.62, 0.15, 0.08, visorMat, 0, 1.28, 0.66));
+  g.add(makeBox(0.18, 0.13, 0.095, visorCenterMat, 0, 1.28, 0.665));
+  g.add(makeBox(0.06, 0.14, 0.32, visorMat, -0.42, 1.28, 0.48));
+  g.add(makeBox(0.06, 0.14, 0.32, visorMat, 0.42, 1.28, 0.48));
+
+  // 4. Thin black vertical antenna & blinking red/green bulb
+  const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.38, 6), darkMetalMat);
+  ant.position.set(0, 1.71, 0.05);
+  const antTip = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), antMat);
+  antTip.position.set(0, 1.94, 0.05);
   g.add(ant, antTip);
 
   villageGroup.add(g);
@@ -2822,8 +2950,167 @@ function createRobotEnemy(x, z, rng) {
     hp: 2,
     hitFlash: 0,
     alive: true,
-    radius: 0.65,
-    hitHeight: 1.35,
+    radius: 0.72,
+    hitHeight: 1.05,
+    wheels: wheelMeshes,
+    antMat,
+    blinkPhase,
+  };
+}
+
+function createRaccoonEnemy(x, z, rng) {
+  const g = new THREE.Group();
+  const baseY = isBoardwalkStage ? BOARDWALK_DECK_Y : 0;
+  g.position.set(x, baseY, z);
+
+  // Low-poly faceted materials matching the reference image
+  const furMat = sharedMat({ color: '#6e6a66', roughness: 0.9, flatShading: true });
+  const lightFurMat = sharedMat({ color: '#d8d3c8', roughness: 0.9, flatShading: true });
+  const darkMat = sharedMat({ color: '#24211f', roughness: 0.85, flatShading: true });
+  const eyeMat = sharedMat({ color: '#0f172a', roughness: 0.2, metalness: 0.35 });
+  const glintMat = sharedMat({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.9 });
+
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.y = 0.95;
+  g.add(bodyPivot);
+
+  // 1. Torso + lighter cream-gray belly patch
+  const torso = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46, 0), furMat);
+  torso.scale.set(0.92, 1.24, 0.82);
+  torso.castShadow = true;
+  const belly = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), lightFurMat);
+  belly.scale.set(0.88, 1.15, 0.52);
+  belly.position.set(0, -0.04, 0.24);
+  bodyPivot.add(torso, belly);
+
+  // 2. Articulated Head (with bandit mask, pointed ears, cream snout, glossy eyes)
+  const head = new THREE.Group();
+  head.position.set(0, 0.68, 0.14);
+  const skull = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), furMat);
+  skull.scale.set(1.12, 0.92, 1.0);
+  skull.castShadow = true;
+  head.add(skull);
+
+  // Cream cheek tufts (left & right)
+  for (const side of [-1, 1]) {
+    const cheek = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.34, 4), lightFurMat);
+    cheek.rotation.z = side * -Math.PI * 0.45;
+    cheek.position.set(side * 0.34, -0.06, 0.12);
+    head.add(cheek);
+  }
+  // Dark bandit mask across both eyes
+  const mask = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.19, 0.18), darkMat);
+  mask.position.set(0, 0.04, 0.26);
+  head.add(mask);
+
+  // Cream brow stripe & cheek-to-nose snout
+  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.12), lightFurMat);
+  brow.position.set(0, 0.13, 0.28);
+  const snout = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.34, 5), lightFurMat);
+  snout.rotation.x = Math.PI / 2;
+  snout.position.set(0, -0.09, 0.36);
+  const nose = new THREE.Mesh(new THREE.DodecahedronGeometry(0.068, 0), darkMat);
+  nose.position.set(0, -0.06, 0.52);
+  head.add(brow, snout, nose);
+
+  // Glossy eyes with white glint
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.056, 7, 6), eyeMat);
+    eye.position.set(side * 0.15, 0.05, 0.34);
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.018, 5, 5), glintMat);
+    glint.position.set(side * 0.14, 0.075, 0.388);
+    head.add(eye, glint);
+  }
+  // Pointed triangular ears with cream rim & dark inner ear
+  for (const side of [-1, 1]) {
+    const earOuter = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.28, 4), lightFurMat);
+    earOuter.position.set(side * 0.24, 0.34, 0.02);
+    earOuter.rotation.z = side * -0.25;
+    const earInner = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.19, 4), darkMat);
+    earInner.position.set(side * 0.24, 0.32, 0.07);
+    earInner.rotation.z = side * -0.25;
+    head.add(earOuter, earInner);
+  }
+  bodyPivot.add(head);
+
+  // 3. Striped fluffy low-poly tail (sways dynamically when running!)
+  const tailPivot = new THREE.Group();
+  tailPivot.position.set(0, -0.22, -0.34);
+  const tailRadii = [0.16, 0.19, 0.20, 0.18, 0.14, 0.09];
+  for (let i = 0; i < tailRadii.length; i++) {
+    const seg = new THREE.Mesh(
+      new THREE.CylinderGeometry(tailRadii[Math.min(i + 1, tailRadii.length - 1)], tailRadii[i], 0.21, 6),
+      i % 2 === 0 ? darkMat : lightFurMat
+    );
+    seg.rotation.x = Math.PI * 0.42;
+    seg.position.set(0, i * 0.055, -0.1 - i * 0.17);
+    seg.castShadow = true;
+    tailPivot.add(seg);
+  }
+  bodyPivot.add(tailPivot);
+
+  // 4. Articulated Arms (L/R) — pump when running; hold stolen gift forward when carrying!
+  const makeArm = (side) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.42, 0.3, 0.06);
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.08, 0.36, 5), furMat);
+    upper.position.y = -0.16;
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.068, 0.32, 5), furMat);
+    forearm.position.set(0, -0.4, 0.08);
+    forearm.rotation.x = -0.65;
+    const paw = new THREE.Mesh(new THREE.DodecahedronGeometry(0.09, 0), darkMat);
+    paw.position.set(0, -0.5, 0.2);
+    pivot.add(upper, forearm, paw);
+    return pivot;
+  };
+  const armL = makeArm(-1);
+  const armR = makeArm(1);
+  bodyPivot.add(armL, armR);
+
+  // 5. Articulated Legs (L/R) — full opposite-phase running stride!
+  const makeLeg = (side) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.22, 0.56, 0);
+    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.085, 0.34, 5), furMat);
+    thigh.position.y = -0.15;
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.065, 0.3, 5), darkMat);
+    shin.position.set(0, -0.38, -0.05);
+    shin.rotation.x = 0.25;
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.28), darkMat);
+    foot.position.set(0, -0.52, 0.05);
+    pivot.add(thigh, shin, foot);
+    return pivot;
+  };
+  const legL = makeLeg(-1);
+  const legR = makeLeg(1);
+  g.add(legL, legR);
+
+  villageGroup.add(g);
+  const angle = rng() * Math.PI * 2;
+  return {
+    kind: 'raccoon',
+    group: g,
+    bodyPivot,
+    head,
+    tailPivot,
+    armL,
+    armR,
+    legL,
+    legR,
+    x,
+    z,
+    vx: Math.cos(angle),
+    vz: Math.sin(angle),
+    speed: 2.9,
+    runSpeed: 4.55,
+    dirTimer: 2.2 + rng() * 2.4,
+    runPhase: rng() * Math.PI * 2,
+    carryingGift: null,
+    hp: 2,
+    hitFlash: 0,
+    alive: true,
+    radius: 0.62,
+    hitHeight: 1.05,
   };
 }
 
@@ -6992,6 +7279,14 @@ function animate() {
           if (e.hp <= 0) {
             e.alive = false;
             e.group.visible = false;
+            // Drop any stolen present right where the raccoon was defeated!
+            if (e.carryingGift) {
+              const dropped = e.carryingGift;
+              dropped.carriedBy = null;
+              dropped.baseY = stageGroundY + 0.48;
+              e.carryingGift = null;
+              showOrbToast('🎁 Raccoon defeated! It dropped the gift box!');
+            }
             spawnEnemyExplosion(e);
           }
           remove = true;
@@ -7022,8 +7317,19 @@ function animate() {
   for (const gb of giftBoxes) {
     if (gb.removed) continue;
     if (!gb.opened) {
-      gb.group.position.y = gb.baseY + Math.sin(elapsed * 2.2 + gb.phase) * 0.14;
-      gb.group.rotation.y = elapsed * 0.55 + gb.phase;
+      if (gb.carriedBy && gb.carriedBy.alive) {
+        // Carried in front of the raccoon's chest as it runs away!
+        const rc = gb.carriedBy;
+        const holdDist = 0.78;
+        const rotY = rc.group.rotation.y;
+        gb.x = rc.x + Math.sin(rotY) * holdDist;
+        gb.z = rc.z + Math.cos(rotY) * holdDist;
+        gb.group.position.set(gb.x, rc.group.position.y + 0.76 + Math.abs(Math.sin(rc.runPhase)) * 0.09, gb.z);
+        gb.group.rotation.y = rotY;
+      } else {
+        gb.group.position.y = gb.baseY + Math.sin(elapsed * 2.2 + gb.phase) * 0.14;
+        gb.group.rotation.y = elapsed * 0.55 + gb.phase;
+      }
     } else {
       gb.openAge += dt;
       gb.lidVy -= 11.2 * dt;
@@ -7041,21 +7347,25 @@ function animate() {
         gb.lidSpinX *= 0.65;
         gb.lidSpinZ *= 0.65;
       }
-      const fade = Math.max(0, 1 - Math.max(0, gb.openAge - 1.2) / 1.6);
-      const glowPulse = Math.min(1, gb.openAge * 5.0) * fade;
+      // Fold all 4 walls smoothly outward along their bottom edges connected to the box floor
+      const foldProgress = Math.min(1, gb.openAge / 0.85);
+      const foldAngle = foldProgress * foldProgress * (Math.PI * 0.52);
+      gb.hingeF.rotation.x = foldAngle;
+      gb.hingeB.rotation.x = -foldAngle;
+      gb.hingeL.rotation.z = foldAngle;
+      gb.hingeR.rotation.z = -foldAngle;
+
+      // Fade the entire falling-apart box out smoothly
+      const fade = Math.max(0, 1 - gb.openAge / 1.85);
       gb.wrapMat.opacity = fade;
       gb.innerMat.opacity = fade;
       gb.ribMat.opacity = fade;
-      gb.glowMat.opacity = glowPulse * 0.92;
-      gb.beamMat.opacity = glowPulse * 0.34;
-      if (gb.openAge >= 2.8) {
+      if (gb.openAge >= 1.85) {
         gb.removed = true;
         villageGroup.remove(gb.group);
         gb.wrapMat.dispose();
         gb.innerMat.dispose();
         gb.ribMat.dispose();
-        gb.glowMat.dispose();
-        gb.beamMat.dispose();
       }
     }
   }
@@ -7155,9 +7465,26 @@ function animate() {
     }
   }
 
+  // Scroll the shared robot tank tread texture continuously
+  if (_robotTreadTex) {
+    _robotTreadTex.offset.y = (_robotTreadTex.offset.y - dt * 2.8) % 1;
+  }
+
   // Update enemies (Evil Robots wander & bounce; Evil Snowmen chase within range)
   for (const e of enemies) {
     if (!e.alive) continue;
+    // Animate tank-tread robot wheels & blinking red/green antenna light
+    if (e.kind === 'robot') {
+      if (e.wheels) {
+        for (const wh of e.wheels) wh.rotation.x += dt * 7.2;
+      }
+      if (e.antMat) {
+        const isGreen = Math.sin(elapsed * 6.8 + e.blinkPhase) >= 0;
+        const hex = isGreen ? 0x22c55e : 0xef4444;
+        e.antMat.color.setHex(hex);
+        e.antMat.emissive.setHex(hex);
+      }
+    }
     if (e.hitFlash > 0) {
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.group.scale.setScalar(1 + e.hitFlash * 0.45);
@@ -7170,7 +7497,70 @@ function animate() {
     const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
 
     let moveSpeed = e.speed;
-    if (e.kind === 'snowman' && e.wanderTimer > 0) {
+    if (e.kind === 'raccoon') {
+      if (e.carryingGift) {
+        // Run AWAY from the player with the stolen present!
+        moveSpeed = e.runSpeed;
+        const awayLen = Math.max(0.01, distToPlayer);
+        if (distToPlayer < 22 && !isGameOver) {
+          e.vx = -toPlayerX / awayLen;
+          e.vz = -toPlayerZ / awayLen;
+        } else {
+          e.dirTimer -= dt;
+          if (e.dirTimer <= 0) {
+            const ang = Math.random() * Math.PI * 2;
+            e.vx = Math.cos(ang);
+            e.vz = Math.sin(ang);
+            e.dirTimer = 1.6 + Math.random() * 1.4;
+          }
+        }
+      } else {
+        // Wander randomly like the Evil Robot; grab any unopened gift box it gets close to!
+        for (const gb of giftBoxes) {
+          if (gb.opened || gb.removed || gb.carriedBy) continue;
+          const gd = Math.hypot(gb.x - e.x, gb.z - e.z);
+          if (gd < 2.25) {
+            gb.carriedBy = e;
+            e.carryingGift = gb;
+            showOrbToast('🦝 A raccoon grabbed a gift box! Stop it!');
+            break;
+          }
+        }
+        e.dirTimer -= dt;
+        if (e.dirTimer <= 0) {
+          const ang = Math.random() * Math.PI * 2;
+          e.vx = Math.cos(ang);
+          e.vz = Math.sin(ang);
+          e.dirTimer = 2.0 + Math.random() * 2.5;
+        }
+      }
+
+      // Full running animation: stride legs, pump arms (or hold present), sway tail & bounce!
+      const freq = e.carryingGift ? 14.5 : 10.5;
+      e.runPhase += dt * freq;
+      const swing = Math.sin(e.runPhase);
+      const amp = e.carryingGift ? 0.92 : 0.72;
+      e.legL.rotation.x = swing * amp;
+      e.legR.rotation.x = -swing * amp;
+      if (e.carryingGift) {
+        // Both arms lifted forward clutching the stolen present
+        e.armL.rotation.x = -1.18 + Math.sin(e.runPhase * 2) * 0.06;
+        e.armR.rotation.x = -1.18 + Math.sin(e.runPhase * 2) * 0.06;
+        e.armL.rotation.z = 0.18;
+        e.armR.rotation.z = -0.18;
+        e.bodyPivot.rotation.x = 0.16;
+      } else {
+        e.armL.rotation.x = -swing * amp * 0.9;
+        e.armR.rotation.x = swing * amp * 0.9;
+        e.armL.rotation.z = 0;
+        e.armR.rotation.z = 0;
+        e.bodyPivot.rotation.x = 0.08;
+      }
+      e.bodyPivot.position.y = 0.95 + Math.abs(swing) * (e.carryingGift ? 0.12 : 0.08);
+      e.tailPivot.rotation.y = Math.cos(e.runPhase * 0.8) * 0.34;
+      e.tailPivot.rotation.x = Math.sin(e.runPhase * 1.4) * 0.12;
+      e.head.rotation.y = Math.sin(e.runPhase * 0.5) * 0.08;
+    } else if (e.kind === 'snowman' && e.wanderTimer > 0) {
       e.wanderTimer = Math.max(0, e.wanderTimer - dt);
       e.dirTimer -= dt;
       if (e.dirTimer <= 0) {

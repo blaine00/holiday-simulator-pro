@@ -117,6 +117,7 @@ When defeated, every enemy **explodes into bouncing, rotating parts** that gradu
 | :--- | :--- | :---: | :---: | :--- |
 | **Evil Robot** | Shiny polished silver chassis & chrome limbs, glowing red visor, antenna tip | `2` | `3.1` | Patrols in one direction for `2.0–4.5s`, then picks a random new direction. Changes direction on collision. |
 | **Evil Snowman** | Stacked snowballs, glowing red eyes, carrot nose, top hat | `1` | `2.35` wander / `3.85` chase | Wanders randomly until the player is within **`14m`**, then actively chases. **On contact with the player**, immediately reverses direction and wanders randomly like a robot for **`3.0s`** before resuming chase. |
+| **Raccoon** | Low-poly faceted gray/cream raccoon with dark bandit mask, pointed ears, striped tail, and articulated running limbs (`2` per stage near gift boxes) | `2` | `2.9` wander / `4.55` flee | Wanders randomly like the robot until near an unopened **Floating Gift Box**, then **grabs the present** in both arms and **sprints away from the player** with a full running animation. Defeating the raccoon drops the gift box behind. |
 
 ---
 
