@@ -85,6 +85,14 @@ const v20ContinueBtn = document.getElementById('vh-v20-continue');
 const victory60El = document.getElementById('vh-victory60');
 const v60StatsEl = document.getElementById('vh-victory60-stats');
 const v60ReplayBtn = document.getElementById('vh-v60-replay');
+const cheatsOverlayEl = document.getElementById('vh-cheats-overlay');
+const cheatsCloseBtn = document.getElementById('vh-cheats-close');
+const cheatsFormEl = document.getElementById('vh-cheats-form');
+const cheatsInputEl = document.getElementById('vh-cheats-input');
+const cheatsMsgEl = document.getElementById('vh-cheats-msg');
+let isCheatsOpen = false;
+let isFireHeld = false;
+let rapidFireTimer = 0;
 const MAX_STAGES = 20; // Selectable main stages in dropdown (01-20)
 const FINAL_STAGE = 60; // True final stage across loops 1-20, 21-40, 41-60
 if (stageSelectEl) {
@@ -1886,7 +1894,7 @@ let snowballAmmo = 0;
 let gemCount = 0;
 let giftBoxes = [];
 let gemPickups = [];
-let activePowerups = { tripleShot: false, powerShot: false, speedBoost: false };
+let activePowerups = { tripleShot: false, powerShot: false, speedBoost: false, rapidFire: false, scatterShot: false };
 let totalOrbsCollectedRun = 0;
 let fountainUpdater = null;
 let plazaCollisionRadius = 1.35;
@@ -1939,7 +1947,9 @@ function updateHeartsUI() {
 }
 
 function updateAmmoUI() {
-  if (ammoCountEl) ammoCountEl.textContent = String(snowballAmmo);
+  if (!ammoCountEl) return;
+  const rounded = Math.round(snowballAmmo * 100) / 100;
+  ammoCountEl.textContent = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '');
 }
 
 function updateGemsUI() {
@@ -2192,7 +2202,7 @@ function openGiftBox(gb) {
   // Spawn present reward based on assigned contents (at least 2 of 5 presents contain powerups!)
   const content = gb.contents || 'gems';
   if (content === 'powerup') {
-    const pKinds = ['triple-shot', 'power-shot', 'speed-boost'];
+    const pKinds = ['triple-shot', 'power-shot', 'speed-boost', 'rapid-fire', 'scatter-shot'];
     const kind = pKinds[Math.floor(Math.random() * pKinds.length)];
     spawnPowerupCard(gb.x, gb.z, kind);
     showOrbToast('🎁 Opened a Gift Box! A Powerup popped out!');
@@ -2367,6 +2377,12 @@ function updatePowerupsUI() {
   }
   if (activePowerups.powerShot) {
     badges.push('<span class="vh-powerup-badge power">⚡ Power Shot 2×</span>');
+  }
+  if (activePowerups.rapidFire) {
+    badges.push('<span class="vh-powerup-badge" style="background:rgba(245,158,11,0.34);border-color:rgba(251,191,36,0.85);color:#fef3c7;">🔥 Rapid Fire</span>');
+  }
+  if (activePowerups.scatterShot) {
+    badges.push('<span class="vh-powerup-badge" style="background:rgba(168,85,247,0.34);border-color:rgba(192,132,252,0.85);color:#f3e8ff;">💥 Scatter Shot</span>');
   }
   if (activePowerups.speedBoost) {
     badges.push('<span class="vh-powerup-badge speed">💨 Speed Boost</span>');
@@ -2593,6 +2609,12 @@ function getPowerupCardTex(kind) {
   } else if (kind === 'speed-boost') {
     grad.addColorStop(0, '#065f46');
     grad.addColorStop(1, '#064e3b');
+  } else if (kind === 'rapid-fire') {
+    grad.addColorStop(0, '#9a3412');
+    grad.addColorStop(1, '#78350f');
+  } else if (kind === 'scatter-shot') {
+    grad.addColorStop(0, '#581c87');
+    grad.addColorStop(1, '#4c1d95');
   } else {
     grad.addColorStop(0, '#1e3a8a');
     grad.addColorStop(1, '#172554');
@@ -2600,7 +2622,16 @@ function getPowerupCardTex(kind) {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 320);
 
-  ctx.strokeStyle = kind === 'triple-shot' ? '#7dd3fc' : kind === 'speed-boost' ? '#34d399' : '#60a5fa';
+  ctx.strokeStyle =
+    kind === 'triple-shot'
+      ? '#7dd3fc'
+      : kind === 'speed-boost'
+        ? '#34d399'
+        : kind === 'rapid-fire'
+          ? '#fbbf24'
+          : kind === 'scatter-shot'
+            ? '#c084fc'
+            : '#60a5fa';
   ctx.lineWidth = 14;
   ctx.strokeRect(10, 10, 236, 300);
 
@@ -2762,7 +2793,16 @@ function spawnPowerupCard(x, z, kind) {
   const baseY = stageGroundY + 0.97;
   const mat = new THREE.MeshStandardMaterial({
     map: getPowerupCardTex(kind),
-    emissive: kind === 'triple-shot' ? '#38bdf8' : kind === 'speed-boost' ? '#10b981' : '#2563eb',
+    emissive:
+      kind === 'triple-shot'
+        ? '#38bdf8'
+        : kind === 'speed-boost'
+          ? '#10b981'
+          : kind === 'rapid-fire'
+            ? '#f59e0b'
+            : kind === 'scatter-shot'
+              ? '#a855f7'
+              : '#2563eb',
     emissiveIntensity: 0.48,
     roughness: 0.25,
     metalness: 0.2,
@@ -3778,15 +3818,25 @@ const _powerSnowballMat = new THREE.MeshStandardMaterial({
 });
 _powerSnowballMat.userData.shared = true;
 
+function setWeaponPowerup(slot) {
+  activePowerups.tripleShot = slot === 'triple-shot';
+  activePowerups.powerShot = slot === 'power-shot';
+  activePowerups.rapidFire = slot === 'rapid-fire';
+  activePowerups.scatterShot = slot === 'scatter-shot';
+  updatePowerupsUI();
+}
+
 function throwSnowball() {
-  if (isGameOver || snowballAmmo <= 0) return;
-  // Triple Shot still only consumes 1 snowball!
-  snowballAmmo--;
+  if (isGameOver || isCheatsOpen || snowballAmmo <= 0) return;
+  // Rapid Fire costs 0.25 snowballs per shot (4 shots = 1 snowball); others cost 1
+  const cost = activePowerups.rapidFire ? 0.25 : 1;
+  snowballAmmo = Math.max(0, Math.round((snowballAmmo - cost) * 100) / 100);
   updateAmmoUI();
   playGameSfx('throw');
 
   const isPower = activePowerups.powerShot;
-  const speed = isPower ? 36 : 22;
+  const isScatter = activePowerups.scatterShot;
+  const speed = isPower ? 36 : activePowerups.rapidFire ? 27 : 22;
   const gravity = isPower ? 5.0 : 9.5;
   const life = isPower ? 3.2 : 2.2;
   const damage = isPower ? 2 : 1;
@@ -3816,6 +3866,8 @@ function throwSnowball() {
       damage,
       life,
       isPower,
+      isScatter,
+      isScatterChild: false,
       trailTimer: 0,
     });
   }
@@ -8604,11 +8656,9 @@ function enforceEnemySpawnSafety() {
     }
   }
 
-  // 3. Enforce Snowball Rule:
-  //    - Stages 1-20: NEVER floating 5-snowball packs; exact single snowballs matching total enemy HP.
-  //    - Stages 21-40: Allow a few (3) floating 5-snowball packs lying around.
-  //    - Stages 41-60: Even more (6) floating 5-snowball packs lying around.
-  const maxFloating5Packs = stageNum >= 41 ? 6 : stageNum >= 21 ? 3 : 0;
+  // 3. Floating 5-snowball atom packs scattered across ALL stages (even Stages 1-20),
+  //    scaling up in Loops 1 & 2!
+  const maxFloating5Packs = stageNum >= 41 ? 8 : stageNum >= 21 ? 5 : 3;
   let kept5Packs = 0;
   for (let i = snowballPickups.length - 1; i >= 0; i--) {
     const sp = snowballPickups[i];
@@ -8624,7 +8674,7 @@ function enforceEnemySpawnSafety() {
       }
     }
   }
-  // If Stages 21-60 need more floating 5-packs, upgrade a few singles to 5-packs!
+  // If a stage has fewer 5-packs than target, upgrade a few singles to 5-packs!
   for (let i = snowballPickups.length - 1; i >= 0 && kept5Packs < maxFloating5Packs; i--) {
     const sp = snowballPickups[i];
     if (!sp.powerup && sp.value === 1) {
@@ -8633,19 +8683,6 @@ function enforceEnemySpawnSafety() {
       snowballPickups.splice(i, 1);
       spawnSnowballPickup(x, baseY, z, rng, 5);
       kept5Packs++;
-    }
-  }
-  const singlePickups = snowballPickups.filter((sp) => !sp.powerup && sp.value === 1);
-  const neededAmmo = Math.max(1, enemies.reduce((sum, e) => sum + (e.hp || 1), 0));
-  if (stageNum <= 20 && singlePickups.length > neededAmmo) {
-    let toRemove = singlePickups.length - neededAmmo;
-    for (let i = snowballPickups.length - 1; i >= 0 && toRemove > 0; i--) {
-      const sp = snowballPickups[i];
-      if (!sp.powerup && sp.value === 1) {
-        villageGroup.remove(sp.mesh);
-        snowballPickups.splice(i, 1);
-        toRemove--;
-      }
     }
   }
 
@@ -8774,6 +8811,8 @@ function buildVillage(seed) {
   // Powerups only last until the stage is completed
   activePowerups.tripleShot = false;
   activePowerups.powerShot = false;
+  activePowerups.rapidFire = false;
+  activePowerups.scatterShot = false;
   activePowerups.speedBoost = false;
   updatePowerupsUI();
   nearbyDoor = null;
@@ -9968,13 +10007,80 @@ renderer.domElement.addEventListener('click', (e) => {
   }
 });
 
+function openCheatsDialog() {
+  if (!cheatsOverlayEl) return;
+  isCheatsOpen = true;
+  isFireHeld = false;
+  mouseLookActive = false;
+  if (isLocked && document.exitPointerLock) document.exitPointerLock();
+  if (cheatsMsgEl) cheatsMsgEl.textContent = '';
+  if (cheatsInputEl) {
+    cheatsInputEl.value = '';
+    setTimeout(() => cheatsInputEl.focus(), 30);
+  }
+  cheatsOverlayEl.classList.remove('hidden');
+}
+
+function closeCheatsDialog() {
+  if (!cheatsOverlayEl) return;
+  isCheatsOpen = false;
+  cheatsOverlayEl.classList.add('hidden');
+}
+
+if (cheatsCloseBtn) {
+  cheatsCloseBtn.addEventListener('click', closeCheatsDialog);
+}
+if (cheatsFormEl) {
+  cheatsFormEl.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = (cheatsInputEl ? cheatsInputEl.value : '').trim().toLowerCase();
+    let msg = '';
+    if (code === 'lotsammo') {
+      snowballAmmo += 100;
+      updateAmmoUI();
+      triggerPickupFlash('blue');
+      msg = '❄️ +100 Snowballs added!';
+    } else if (code === 'rapid') {
+      setWeaponPowerup('rapid-fire');
+      triggerPickupFlash('yellow');
+      msg = '🔥 Rapid Fire activated!';
+    } else if (code === 'gottagofast') {
+      activePowerups.speedBoost = true;
+      updatePowerupsUI();
+      triggerPickupFlash('yellow');
+      msg = '💨 Speed Boost activated!';
+    } else if (code === 'spreadthelove') {
+      setWeaponPowerup('triple-shot');
+      triggerPickupFlash('yellow');
+      msg = '🔱 Triple Shot activated!';
+    } else if (code === 'poweredup') {
+      setWeaponPowerup('power-shot');
+      triggerPickupFlash('yellow');
+      msg = '⚡ Power Shot activated!';
+    } else if (code === 'spreadout') {
+      setWeaponPowerup('scatter-shot');
+      triggerPickupFlash('yellow');
+      msg = '💥 Scatter Shot activated!';
+    } else {
+      msg = 'Unknown cheat code.';
+    }
+    if (cheatsMsgEl) cheatsMsgEl.textContent = msg;
+    if (cheatsInputEl) cheatsInputEl.value = '';
+    if (msg !== 'Unknown cheat code.') showOrbToast(msg);
+  });
+}
+
 renderer.domElement.addEventListener('mousedown', (e) => {
   isDragging = true;
+  if (e.button === 0 && !isGameOver && !isCheatsOpen && overlayEl.classList.contains('hidden')) {
+    isFireHeld = true;
+  }
   lastMouseX = e.clientX;
   lastMouseY = e.clientY;
 });
 window.addEventListener('mouseup', () => {
   isDragging = false;
+  isFireHeld = false;
 });
 window.addEventListener('mousemove', (e) => {
   const sens = 0.0024;
@@ -10000,7 +10106,20 @@ window.addEventListener('mousemove', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  // Don't trigger game shortcuts while typing inside the Cheats input!
+  if (isCheatsOpen) {
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      closeCheatsDialog();
+    }
+    return;
+  }
   keys[e.code] = true;
+  if (e.code === 'KeyC' && overlayEl.classList.contains('hidden') && !isGameOver) {
+    e.preventDefault();
+    openCheatsDialog();
+    return;
+  }
   if (e.code === 'Space') {
     e.preventDefault();
     if (nearbyDoor) {
@@ -10059,6 +10178,27 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.08);
   const elapsed = clock.elapsedTime;
+  if (isCheatsOpen) {
+    renderer.render(scene, camera);
+    return;
+  }
+
+  // Rapid Fire continuous shooting while holding left mouse button or F
+  if (
+    activePowerups.rapidFire &&
+    (isFireHeld || keys['KeyF']) &&
+    !isGameOver &&
+    overlayEl.classList.contains('hidden') &&
+    snowballAmmo > 0
+  ) {
+    rapidFireTimer -= dt;
+    if (rapidFireTimer <= 0) {
+      throwSnowball();
+      rapidFireTimer = 0.13;
+    }
+  } else {
+    rapidFireTimer = 0;
+  }
 
   frameCount++;
   fpsAccum += dt;
@@ -10379,29 +10519,35 @@ function animate() {
       sp.collected = true;
       sp.mesh.visible = false;
       if (sp.powerup === 'triple-shot') {
-        const replaced = activePowerups.powerShot;
-        activePowerups.tripleShot = true;
-        activePowerups.powerShot = false;
-        updatePowerupsUI();
+        const replaced = activePowerups.powerShot || activePowerups.rapidFire || activePowerups.scatterShot;
+        setWeaponPowerup('triple-shot');
         triggerPickupFlash('yellow');
         playGameSfx('portal');
         showOrbToast(
           replaced
-            ? '🔱 Triple Shot replaced Power Shot!'
+            ? '🔱 Triple Shot equipped!'
             : '🔱 Triple Shot! (3 snowballs, uses 1 ammo — lasts this stage)'
         );
       } else if (sp.powerup === 'power-shot') {
-        const replaced = activePowerups.tripleShot;
-        activePowerups.powerShot = true;
-        activePowerups.tripleShot = false;
-        updatePowerupsUI();
+        const replaced = activePowerups.tripleShot || activePowerups.rapidFire || activePowerups.scatterShot;
+        setWeaponPowerup('power-shot');
         triggerPickupFlash('yellow');
         playGameSfx('portal');
         showOrbToast(
           replaced
-            ? '⚡ Power Shot replaced Triple Shot!'
+            ? '⚡ Power Shot equipped!'
             : '⚡ Power Shot! (Faster, farther & 2× damage — lasts this stage)'
         );
+      } else if (sp.powerup === 'rapid-fire') {
+        setWeaponPowerup('rapid-fire');
+        triggerPickupFlash('yellow');
+        playGameSfx('portal');
+        showOrbToast('🔥 Rapid Fire! Hold fire to shoot (0.25 ammo/shot!)');
+      } else if (sp.powerup === 'scatter-shot') {
+        setWeaponPowerup('scatter-shot');
+        triggerPickupFlash('yellow');
+        playGameSfx('portal');
+        showOrbToast('💥 Scatter Shot! Hits burst 3 extra snowballs!');
       } else if (sp.powerup === 'speed-boost') {
         activePowerups.speedBoost = true;
         updatePowerupsUI();
@@ -10468,6 +10614,30 @@ function animate() {
           e.hp -= (p.damage || 1);
           e.hitFlash = 0.2;
           playGameSfx('hit');
+          // Scatter Shot bursts 3 secondary snowballs from the impact point!
+          if (p.isScatter && !p.isScatterChild) {
+            const baseAng = Math.random() * Math.PI * 2;
+            for (let si = 0; si < 3; si++) {
+              const sa = baseAng + (si * Math.PI * 2) / 3;
+              const sm = new THREE.Mesh(_snowballGeo, _snowballPickupMat);
+              sm.scale.setScalar(0.72);
+              sm.position.set(p.mesh.position.x, p.mesh.position.y + 0.15, p.mesh.position.z);
+              villageGroup.add(sm);
+              projectiles.push({
+                mesh: sm,
+                vx: Math.cos(sa) * 16,
+                vy: 3.6,
+                vz: Math.sin(sa) * 16,
+                gravity: 10.0,
+                damage: 1,
+                life: 1.4,
+                isPower: false,
+                isScatter: false,
+                isScatterChild: true,
+                trailTimer: 0,
+              });
+            }
+          }
           if (e.hp <= 0) {
             e.alive = false;
             e.group.visible = false;

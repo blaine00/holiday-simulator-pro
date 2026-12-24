@@ -133,9 +133,26 @@ All active powerups last until the **current stage is completed** (entering the 
 
 | Powerup | Card Look | Effect | Stacking Rule |
 | :--- | :--- | :--- | :--- |
-| **Triple Shot** | Blue/indigo card showing 3 snowballs in a spread fan | Fires **3 snowballs at once** (`-22°`, `0°`, `+22°`) while still consuming only **1 snowball ammo**. | **Weapon slot** — replaces `Power Shot` if active. |
-| **Power Shot (2×)** | Deep blue card with glowing blue orb & speed streaks | Throws **glowing blue snowballs** much faster (`36` vs `22`), farther (lower gravity), and deals **2× damage**. | **Weapon slot** — replaces `Triple Shot` if active. |
-| **Speed Boost** | Emerald green card with wind streaks & lightning chevron (`STACKABLE`) | Increases player movement and sprint speed by **55%**. | **Independent slot** — stacks with either `Triple Shot` or `Power Shot`. |
+| **Triple Shot** | Blue/indigo card showing 3 snowballs in a spread fan | Fires **3 snowballs at once** (`-22°`, `0°`, `+22°`) while still consuming only **1 snowball ammo**. | **Weapon slot** — replaces other weapon powerup if active. |
+| **Power Shot (2×)** | Deep blue card with glowing blue orb & speed streaks | Throws **glowing blue snowballs** much faster (`36` vs `22`), farther (lower gravity), and deals **2× damage**. | **Weapon slot** — replaces other weapon powerup if active. |
+| **Rapid Fire** | Amber/orange card with rapid burst streaks | Holding the fire button continuously fires snowballs, consuming only **0.25 snowballs per shot** (4 shots = 1 snowball; ammo displays as a decimal). | **Weapon slot** — replaces other weapon powerup if active. |
+| **Scatter Shot** | Magenta/purple card with bursting impact sparks | Shoots like a normal snowball, and on hitting an enemy **3 secondary snowballs** burst outward from the impact point in different directions and damage other enemies. | **Weapon slot** — replaces other weapon powerup if active. |
+| **Speed Boost** | Emerald green card with wind streaks & lightning chevron (`STACKABLE`) | Increases player movement and sprint speed by **55%**. | **Independent slot** — stacks with any weapon powerup. |
+
+---
+
+## Cheat Codes
+
+Press **`C`** during gameplay to open the **Cheats** dialog (pauses the game; click **`✕`** or press **`Esc`** to close and resume):
+
+| Cheat Code | Effect |
+| :--- | :--- |
+| `lotsammo` | Adds **+100 snowballs** to your inventory. |
+| `rapid` | Grants the **Rapid Fire** powerup. |
+| `gottagofast` | Grants the **Speed Boost** powerup. |
+| `spreadthelove` | Grants the **Triple Shot** powerup. |
+| `poweredup` | Grants the **Power Shot (2×)** powerup. |
+| `spreadout` | Grants the **Scatter Shot** powerup. |
 
 ---
 

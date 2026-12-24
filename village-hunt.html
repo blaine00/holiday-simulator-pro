@@ -125,6 +125,21 @@
     </div>
   </div>
 
+  <!-- Cheats Dialog (Hotkey: C) -->
+  <div id="vh-cheats-overlay" class="vh-overlay hidden" role="dialog" aria-modal="true" aria-label="Cheat Codes">
+    <div class="vh-card" style="position:relative;max-width:390px;">
+      <button id="vh-cheats-close" aria-label="Close cheats dialog" style="position:absolute;top:12px;right:14px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.2);color:#f8fafc;border-radius:8px;width:30px;height:30px;font-size:16px;font-weight:700;cursor:pointer;line-height:1;">✕</button>
+      <div class="vh-card-icon" aria-hidden="true">🎮✨</div>
+      <h2>Cheats</h2>
+      <p style="margin-bottom:12px;">Enter a cheat code to unlock it right away.</p>
+      <form id="vh-cheats-form" style="display:flex;gap:8px;justify-content:center;">
+        <input id="vh-cheats-input" type="text" autocomplete="off" spellcheck="false" placeholder="Enter cheat code…" style="flex:1;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.22);background:rgba(9,14,26,0.9);color:#f8fafc;font-size:14px;outline:none;" />
+        <button type="submit" class="vh-enter-btn" style="width:auto;padding:10px 16px;font-size:14px;">Apply</button>
+      </form>
+      <p id="vh-cheats-msg" style="margin-top:10px;margin-bottom:0;font-size:12.5px;min-height:18px;color:#fde68a;"></p>
+    </div>
+  </div>
+
   <!-- Center Crosshair & Interaction Prompt -->
   <div class="vh-crosshair" aria-hidden="true"></div>
   <div id="vh-prompt" class="vh-prompt" aria-live="polite">
