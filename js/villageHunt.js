@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createRaccoonModel, createRaccoonFadeMaterial, poseRaccoon, poseRaccoonDefeated } from './raccoonModel.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createRNG, generateChristmasTree } from './treeGenerator.js';
 import { generateChristmasLights } from './lightsGenerator.js';
@@ -12,6 +13,21 @@ import {
 import { createFireplaceFire } from './fireEffect.js';
 
 const RetroTileEngine = globalThis.RetroTileEngine;
+
+// ---------- Point Light Early-Out ----------
+// three.js runs the full PBR lighting calculation for every point light on every pixel, even when
+// the light is out of range and contributes nothing. Skipping those is visually lossless and makes
+// the village (23 point lights) several times cheaper to draw. Must run before any shader compiles.
+// Written against three r170: if an upgrade changes this chunk, we warn and use the stock shader.
+{
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const patched = chunk.replace(
+    /(getPointLightInfo\([^;]*;[\s\S]*?)(RE_Direct\([^;]*;)/,
+    '$1if ( directLight.visible ) { $2 }'
+  );
+  if (patched === chunk) console.warn('Village Hunt: point light early-out not applied (three.js shader changed).');
+  THREE.ShaderChunk.lights_fragment_begin = patched;
+}
 
 // ---------- Shared Material / Geometry Caches ----------
 // Reusing identical materials & box geometries removes thousands of redundant GPU resources
@@ -93,8 +109,12 @@ const cheatsMsgEl = document.getElementById('vh-cheats-msg');
 let isCheatsOpen = false;
 let isFireHeld = false;
 let rapidFireTimer = 0;
-const MAX_STAGES = 20; // Selectable main stages in dropdown (01-20)
-const FINAL_STAGE = 60; // True final stage across loops 1-20, 21-40, 41-60
+const MAX_STAGES = 22; // Unique main stages, all selectable in the dropdown
+const STAGE_LOOPS = 3; // The main stages repeat, harder each time
+const FINAL_STAGE = MAX_STAGES * STAGE_LOOPS;
+// Which main stage (1-22) a stage number repeats, and which loop (0, 1 or 2) it is in
+const getBaseStage = (n) => ((n - 1) % MAX_STAGES) + 1;
+const getStageLoop = (n) => Math.floor((n - 1) / MAX_STAGES);
 if (stageSelectEl) {
   for (let i = 1; i <= MAX_STAGES; i++) {
     const opt = document.createElement('option');
@@ -108,10 +128,16 @@ const overlayEl = document.getElementById('vh-overlay');
 const enterBtn = document.getElementById('vh-enter-btn');
 const newBtn = document.getElementById('vh-new-btn');
 
+// Active while a stage is being prepared behind the loading bar (see "Stage Loading").
+let stageLoad = null;
+
 // ---------- Renderer, Scene, Camera ----------
+function getMaxPixelRatio() {
+  return Math.min(window.devicePixelRatio, 1.5);
+}
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setPixelRatio(getMaxPixelRatio());
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 renderer.shadowMap.enabled = true;
@@ -201,6 +227,7 @@ function applyLightingMode(enabled) {
   }
   applyAtmosphere(currentTod, currentWeather);
   renderer.shadowMap.needsUpdate = true;
+  beginStageLoad();
 }
 
 // ---------- Sky Stars & Moon (static across regenerations, toggled by time of day) ----------
@@ -290,6 +317,129 @@ const rainMat = new THREE.LineBasicMaterial({
 const rainLines = new THREE.LineSegments(rainGeo, rainMat);
 rainLines.visible = false;
 scene.add(rainLines);
+
+// Snow and rain fall straight down, so each particle only needs to know the height of whatever is
+// below it (roof, treetop, deck or ground). Those heights come from one top-down render of the
+// finished stage, and particles restart at the sky when they land instead of falling indoors.
+const SNOW_TOP = 20;
+const RAIN_TOP = 22;
+const RAIN_LEN = 0.55;
+const snowFloor = new Float32Array(SNOW_COUNT);
+const rainFloor = new Float32Array(RAIN_COUNT);
+const SHELTER_RES = 512;
+const SHELTER_HALF = 46; // covers the +/-45 particle area
+const _shelterMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  vertexShader: `
+    varying float vHeight;
+    void main() {
+      vec4 p = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+        p = instanceMatrix * p;
+      #endif
+      p = modelMatrix * p;
+      vHeight = p.y;
+      gl_Position = projectionMatrix * viewMatrix * p;
+    }
+  `,
+  // Whole meters in red, fraction in green
+  fragmentShader: `
+    varying float vHeight;
+    void main() {
+      float h = clamp(vHeight, 0.0, 200.0);
+      gl_FragColor = vec4(floor(h) / 255.0, fract(h), 0.0, 1.0);
+    }
+  `,
+});
+
+// Flakes falling right outside a window look like they are in the room, so in the village any
+// particle that would drop close to a wall is moved to an open spot instead.
+const WALL_CLEARANCE = 1.6;
+function isBesideBuilding(x, z) {
+  return buildings.some((b) => {
+    const { lx, lz } = worldToLocal(b, x, z);
+    const outside = Math.max(Math.abs(lx) - b.halfW, Math.abs(lz) - b.halfD);
+    return outside > -0.4 && outside < WALL_CLEARANCE;
+  });
+}
+function clearParticlesFromWalls(arr, count, stride, span) {
+  for (let i = 0; i < count; i++) {
+    const o = i * stride;
+    for (let tries = 0; tries < 30 && isBesideBuilding(arr[o], arr[o + 2]); tries++) {
+      arr[o] = (Math.random() - 0.5) * span;
+      arr[o + 2] = (Math.random() - 0.5) * span;
+    }
+    if (stride === 6) {
+      arr[o + 3] = arr[o];
+      arr[o + 5] = arr[o + 2];
+    }
+  }
+}
+
+function updateWeatherShelter() {
+  if (!snowPoints.visible && !rainLines.visible) return;
+  clearParticlesFromWalls(snowPos, SNOW_COUNT, 3, 90);
+  clearParticlesFromWalls(rainPos, RAIN_COUNT, 6, 86);
+  // Only scenery gives shelter, not things that move or get collected
+  const hidden = [];
+  const hide = (o) => {
+    if (o.visible) {
+      o.visible = false;
+      hidden.push(o);
+    }
+  };
+  [skyGroup, _warmupGroup].forEach(hide);
+  enemies.forEach((e) => hide(e.group));
+  orbs.forEach((o) => hide(o.group));
+  giftBoxes.forEach((g) => hide(g.group));
+  snowballPickups.forEach((p) => hide(p.mesh));
+  scene.traverse((o) => {
+    if (o.isPoints || o.isLine || o.isSprite) hide(o);
+  });
+
+  const cam = new THREE.OrthographicCamera(-SHELTER_HALF, SHELTER_HALF, SHELTER_HALF, -SHELTER_HALF, 0.1, 220);
+  cam.position.set(0, 210, 0);
+  cam.up.set(0, 0, -1);
+  cam.lookAt(0, 0, 0);
+  const target = new THREE.WebGLRenderTarget(SHELTER_RES, SHELTER_RES, {
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+  });
+  const background = scene.background;
+  scene.background = null;
+  scene.overrideMaterial = _shelterMat;
+  renderer.setRenderTarget(target);
+  renderer.render(scene, cam);
+  const px = new Uint8Array(SHELTER_RES * SHELTER_RES * 4);
+  renderer.readRenderTargetPixels(target, 0, 0, SHELTER_RES, SHELTER_RES, px);
+  renderer.setRenderTarget(null);
+  scene.overrideMaterial = null;
+  scene.background = background;
+  target.dispose();
+  for (const o of hidden) o.visible = true;
+
+  const heightAt = (x, z) => {
+    const col = Math.floor(((x + SHELTER_HALF) / (2 * SHELTER_HALF)) * SHELTER_RES);
+    const row = Math.floor(((SHELTER_HALF - z) / (2 * SHELTER_HALF)) * SHELTER_RES);
+    const i = (row * SHELTER_RES + col) * 4;
+    return px[i] + px[i + 1] / 255;
+  };
+  // Spread the particles over the open air above their landing spot
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    const h = heightAt(snowPos[i * 3], snowPos[i * 3 + 2]);
+    snowFloor[i] = h;
+    snowPos[i * 3 + 1] = h + Math.random() * Math.max(0, SNOW_TOP - h);
+  }
+  for (let i = 0; i < RAIN_COUNT; i++) {
+    const h = heightAt(rainPos[i * 6], rainPos[i * 6 + 2]) + RAIN_LEN;
+    rainFloor[i] = h;
+    const y = h + Math.random() * Math.max(0, RAIN_TOP - h);
+    rainPos[i * 6 + 1] = y;
+    rainPos[i * 6 + 4] = y - RAIN_LEN;
+  }
+  snowGeo.attributes.position.needsUpdate = true;
+  rainGeo.attributes.position.needsUpdate = true;
+}
 
 // ---------- Time of Day & Weather Presets ----------
 const TOD_OPTIONS = ['day', 'dusk', 'night'];
@@ -427,6 +577,7 @@ function disposeGroup(group) {
   if (!group) return;
   scene.remove(group);
   group.traverse((o) => {
+    if (o.isSkinnedMesh) o.skeleton.dispose();
     if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) o.geometry.dispose();
     if (o.material) {
       const mats = Array.isArray(o.material) ? o.material : [o.material];
@@ -941,26 +1092,35 @@ function makeBox(w, h, d, mat, x, y, z, cast = false, receive = true) {
 // Merge all static meshes of a building into one mesh per (material, shadow flags) bucket.
 // Hundreds of tiny draw calls per building collapse to a few dozen.
 const _bakeMat = new THREE.Matrix4();
-function bakeStaticMeshes(root, skipRoots = []) {
+// `cellSize` > 0 splits the result into a world grid so big stages keep frustum culling.
+// `opaqueOnly` leaves transparent meshes alone, since merging them would break depth sorting.
+function bakeStaticMeshes(root, skipRoots = [], { cellSize = 0, opaqueOnly = false } = {}) {
+  const skipSet = new Set(skipRoots);
   root.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const buckets = new Map();
 
   const isSkipped = (o) => {
     for (let p = o; p && p !== root; p = p.parent) {
-      if (skipRoots.includes(p)) return true;
+      if (skipSet.has(p)) return true;
     }
     return false;
   };
 
   root.traverse((o) => {
     if (!o.isMesh || o.isInstancedMesh || !o.geometry || Array.isArray(o.material)) return;
-    if (isSkipped(o)) return;
+    if (isSkipped(o) || o.customDepthMaterial) return;
+    if (opaqueOnly && (o.material.transparent || o.children.length > 0)) return;
     const geo = o.geometry;
     const attrs = geo.attributes;
     if (!attrs.position || !attrs.normal || !attrs.uv) return;
 
-    const key = `${o.material.uuid}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${geo.index ? 'i' : 'n'}`;
+    let cell = '';
+    if (cellSize > 0) {
+      const e = o.matrixWorld.elements;
+      cell = `|${Math.floor(e[12] / cellSize)}|${Math.floor(e[14] / cellSize)}`;
+    }
+    const key = `${o.material.uuid}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${geo.index ? 'i' : 'n'}${cell}`;
     let b = buckets.get(key);
     if (!b) {
       b = { material: o.material, cast: o.castShadow, receive: o.receiveShadow, geos: [], meshes: [] };
@@ -973,11 +1133,21 @@ function bakeStaticMeshes(root, skipRoots = []) {
     g.clearGroups();
     _bakeMat.multiplyMatrices(inv, o.matrixWorld);
     g.applyMatrix4(_bakeMat);
+    if (cellSize > 0) {
+      // Snap to a 0.06mm grid: rounding errors would otherwise make surfaces that are meant to be
+      // flush with each other z-fight once their transforms are baked in.
+      const pos = g.attributes.position.array;
+      for (let i = 0; i < pos.length; i++) pos[i] = Math.round(pos[i] * 16384) / 16384;
+    }
     b.geos.push(g);
     b.meshes.push(o);
   });
 
   for (const b of buckets.values()) {
+    if (cellSize > 0 && b.meshes.length < 2) {
+      b.geos[0].dispose();
+      continue;
+    }
     const merged = b.geos.length > 0 ? mergeGeometries(b.geos, false) : null;
     for (const g of b.geos) g.dispose();
     if (!merged) continue;
@@ -992,8 +1162,24 @@ function bakeStaticMeshes(root, skipRoots = []) {
   }
 }
 
-// Trees are generated one per frame (nearest first) after the village appears, instead of
-// blocking load while every home's Christmas tree is built up front.
+// Merge the scenery of a custom (non-village) stage, leaving out everything that moves,
+// opens, gets picked up or is removed. New animated props must be added to the skip list
+// (or to their updater's `dynamicRoots`).
+function bakeCustomStage() {
+  const dynamic = [
+    ...orbs.map((o) => o.group),
+    ...enemies.map((e) => e.group),
+    ...snowballPickups.map((p) => p.mesh),
+    ...giftBoxes.map((g) => g.group),
+    ...doors.map((d) => d.pivot),
+    ...factoryConveyors.flatMap((c) => c.items.map((it) => it.mesh)),
+    ...((campfireUpdater && campfireUpdater.dynamicRoots) || []),
+    ...((aquariumUpdater && aquariumUpdater.dynamicRoots) || []),
+  ];
+  bakeStaticMeshes(villageGroup, dynamic, { cellSize: 24, opaqueOnly: true });
+}
+
+// Trees are queued here and generated a few at a time while the loading bar is up.
 function queueTree(parent, px, py, pz, treeRng, detail, scaleMult, range) {
   const isRoot = parent === villageGroup;
   pendingTrees.push({
@@ -1061,32 +1247,83 @@ function addWreath(parent, x, y, z, rotY = 0) {
   parent.add(wg);
 }
 
-function addWallWindow(parent, x, y, z, w, h, rotY = 0, glassColor = '#ffe4a8') {
+function addWallWindow(parent, x, y, z, w, h, rotY = 0, glassColor = '#d8efff') {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.rotation.y = rotY;
   const frameMat = sharedMat({ color: '#f1f5f9', roughness: 0.5 });
   const glassMat = sharedMat({
     color: glassColor,
-    emissive: glassColor,
-    emissiveIntensity: 0.35,
     transparent: true,
-    opacity: 0.42,
-    roughness: 0.15,
+    opacity: 0.2,
+    roughness: 0.08,
+    metalness: 0.18,
     side: THREE.DoubleSide,
+    depthWrite: false,
   });
   const glass = new THREE.Mesh(new THREE.PlaneGeometry(w, h), glassMat);
   g.add(glass);
-  const t = 0.08;
-  g.add(makeBox(w + t, t, 0.12, frameMat, 0, h / 2, 0));
-  g.add(makeBox(w + t, t, 0.12, frameMat, 0, -h / 2, 0));
-  g.add(makeBox(t, h + t, 0.12, frameMat, -w / 2, 0, 0));
-  g.add(makeBox(t, h + t, 0.12, frameMat, w / 2, 0, 0));
-  g.add(makeBox(0.05, h, 0.06, frameMat, 0, 0, 0));
-  g.add(makeBox(w, 0.05, 0.06, frameMat, 0, 0, 0));
+  const t = 0.09;
+  const frameDepth = 0.26;
+  g.add(makeBox(w + t, t, frameDepth, frameMat, 0, h / 2, 0));
+  g.add(makeBox(w + t, t, frameDepth, frameMat, 0, -h / 2, 0));
+  g.add(makeBox(t, h + t, frameDepth, frameMat, -w / 2, 0, 0));
+  g.add(makeBox(t, h + t, frameDepth, frameMat, w / 2, 0, 0));
+  g.add(makeBox(0.05, h, 0.07, frameMat, 0, 0, 0));
+  g.add(makeBox(w, 0.05, 0.07, frameMat, 0, 0, 0));
   parent.add(g);
 }
 
+// `linerMax` keeps the interior liner inside the building's corners, so it never shows through outside.
+// Builds a wall segment along X with a real see-through cutout window opening (exterior + interior liner)
+function addWindowedWallX(parent, x1, x2, y0, h, z, wt, extMat, inMat, winCx, winCy, winW, winH, inSide, linerMax) {
+  const wx1 = Math.max(x1 + 0.15, winCx - winW / 2);
+  const wx2 = Math.min(x2 - 0.15, winCx + winW / 2);
+  const wy1 = Math.max(y0 + 0.15, winCy - winH / 2);
+  const wy2 = Math.min(y0 + h - 0.15, winCy + winH / 2);
+  const putPiece = (px1, px2, py1, py2) => {
+    const pw = px2 - px1;
+    const ph = py2 - py1;
+    if (pw < 0.04 || ph < 0.04) return;
+    const mx = (px1 + px2) / 2;
+    const my = (py1 + py2) / 2;
+    parent.add(makeBox(pw, ph, wt, extMat, mx, my, z, true, true));
+    const l1 = Math.max(px1, -linerMax);
+    const l2 = Math.min(px2, linerMax);
+    parent.add(makeBox(l2 - l1, ph, 0.03, inMat, (l1 + l2) / 2, my, z + inSide * (wt / 2 + 0.015), false, true));
+  };
+  putPiece(x1, wx1, y0, y0 + h);
+  putPiece(wx2, x2, y0, y0 + h);
+  putPiece(wx1, wx2, y0, wy1);
+  putPiece(wx1, wx2, wy2, y0 + h);
+  addWallWindow(parent, (wx1 + wx2) / 2, (wy1 + wy2) / 2, z, wx2 - wx1, wy2 - wy1, 0);
+}
+
+// Builds a wall segment along Z with a real see-through cutout window opening (exterior + interior liner)
+function addWindowedWallZ(parent, z1, z2, y0, h, x, wt, extMat, inMat, winCz, winCy, winW, winH, inSide, linerMax) {
+  const wz1 = Math.max(z1 + 0.15, winCz - winW / 2);
+  const wz2 = Math.min(z2 - 0.15, winCz + winW / 2);
+  const wy1 = Math.max(y0 + 0.15, winCy - winH / 2);
+  const wy2 = Math.min(y0 + h - 0.15, winCy + winH / 2);
+  const putPiece = (pz1, pz2, py1, py2) => {
+    const pd = pz2 - pz1;
+    const ph = py2 - py1;
+    if (pd < 0.04 || ph < 0.04) return;
+    const mz = (pz1 + pz2) / 2;
+    const my = (py1 + py2) / 2;
+    parent.add(makeBox(wt, ph, pd, extMat, x, my, mz, true, true));
+    const l1 = Math.max(pz1, -linerMax);
+    const l2 = Math.min(pz2, linerMax);
+    parent.add(makeBox(0.03, ph, l2 - l1, inMat, x + inSide * (wt / 2 + 0.015), my, (l1 + l2) / 2, false, true));
+  };
+  putPiece(z1, wz1, y0, y0 + h);
+  putPiece(wz2, z2, y0, y0 + h);
+  putPiece(wz1, wz2, y0, wy1);
+  putPiece(wz1, wz2, wy2, y0 + h);
+  addWallWindow(parent, x, (wy1 + wy2) / 2, (wz1 + wz2) / 2, wz2 - wz1, wy2 - wy1, inSide > 0 ? Math.PI / 2 : -Math.PI / 2);
+}
+
+const LANDSCAPE_ART = 'preset=painting&size=128&currentMode=highcolor&paintingScene=random&paintingHasFrame=0';
 function addFramedArt(parent, x, y, z, rotY, codeString) {
   const frameMat = sharedMat({ color: '#b0893e', roughness: 0.38, metalness: 0.55 });
   const artMat = sharedMat({
@@ -1103,18 +1340,72 @@ function addFramedArt(parent, x, y, z, rotY, codeString) {
   parent.add(g);
 }
 
-function addPendantLight(parent, x, yTop, color = '#ffe3a3') {
-  const cord = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.015, 0.015, 0.55, 6),
+// One ceiling pendant per room, at its center, and it is always a real light source.
+// The first room of each building gets a permanent light so windows glow from across the village.
+// The rest share a small pool that follows the player (see updateVillageRoomLights), because a
+// permanent light for all ~45 rooms would be too expensive.
+const ROOM_LIGHT = { color: '#ffdf9e', distance: 9.5, decay: 2 };
+const ROOM_LIGHT_POOL = 8;
+let villageRoomLights = [];
+let villageRoomLightPool = [];
+function addRoomLight(bGroup, x, ceilY, z, { cord = 0.55, intensity = 9, main = false } = {}) {
+  const color = '#ffe3a3';
+  const cordMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.015, 0.015, cord, 6),
     sharedMat({ color: '#1f2937', roughness: 0.7 })
   );
-  cord.position.set(x.x, yTop - 0.275, x.z);
+  cordMesh.position.set(x, ceilY - cord / 2, z);
+  const canopy = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.09, 0.09, 0.03, 12),
+    sharedMat({ color: '#1f2937', roughness: 0.7 })
+  );
+  canopy.position.set(x, ceilY - 0.015, z);
   const bulb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14, 10, 8),
+    new THREE.SphereGeometry(0.14, 16, 12),
     sharedMat({ color, emissive: color, emissiveIntensity: 1.6, roughness: 0.2 })
   );
-  bulb.position.set(x.x, yTop - 0.58, x.z);
-  parent.add(cord, bulb);
+  bulb.position.set(x, ceilY - cord - 0.03, z);
+  bGroup.add(cordMesh, canopy, bulb);
+
+  // The light hangs a little below the bulb so it doesn't burn out the ceiling
+  const y = ceilY - cord - 0.35;
+  if (main) {
+    const pl = new THREE.PointLight(ROOM_LIGHT.color, intensity, ROOM_LIGHT.distance, ROOM_LIGHT.decay);
+    pl.position.set(x, y, z);
+    bGroup.add(pl);
+    return;
+  }
+  const cos = Math.cos(bGroup.rotation.y);
+  const sin = Math.sin(bGroup.rotation.y);
+  villageRoomLights.push({
+    x: bGroup.position.x + (x * cos + z * sin),
+    y,
+    z: bGroup.position.z + (-x * sin + z * cos),
+    intensity,
+    d: 0,
+  });
+}
+
+// Light the rooms nearest the player. Brightness fades to zero as a room approaches the edge of
+// the nearest set, so a light is always dark when it moves to another room and nothing pops.
+function updateVillageRoomLights() {
+  if (villageRoomLightPool.length === 0) return;
+  for (const r of villageRoomLights) {
+    r.d = Math.hypot(playerPos.x - r.x, (playerPos.y - r.y) * 0.5, playerPos.z - r.z);
+  }
+  villageRoomLights.sort((a, b) => a.d - b.d);
+  const next = villageRoomLights[ROOM_LIGHT_POOL];
+  const cutoff = next ? next.d : Infinity;
+  for (let i = 0; i < ROOM_LIGHT_POOL; i++) {
+    const pl = villageRoomLightPool[i];
+    const r = villageRoomLights[i];
+    if (!r) {
+      pl.intensity = 0;
+      continue;
+    }
+    pl.position.set(r.x, r.y, r.z);
+    pl.intensity = r.intensity * Math.min(1, (cutoff - r.d) / 5);
+  }
 }
 
 function addRoofAndTrim(parent, w, d, H, roofColor, trimColor, style) {
@@ -1287,7 +1578,8 @@ function createWallpaperTexture(rng) {
   return tex;
 }
 
-function createBuildingShell(def, x, z, rotY, isShop, rng, wallH = 3.25) {
+// `fireplaceSide` (-1 left, 1 right, 0 none): that wall's 1F window moves aside to clear the fireplace.
+function createBuildingShell(def, x, z, rotY, isShop, rng, wallH = 3.25, fireplaceSide = 0) {
   const bGroup = new THREE.Group();
   bGroup.position.set(x, 0, z);
   bGroup.rotation.y = rotY;
@@ -1314,57 +1606,81 @@ function createBuildingShell(def, x, z, rotY, isShop, rng, wallH = 3.25) {
   bGroup.add(makeBox(w - 0.06, 0.16, d - 0.06, floorMat, 0, 0.0, 0, false, true));
   bGroup.add(makeBox(2.2, 0.08, 1.0, sharedMat({ color: '#64748b', roughness: 0.9 }), 0, 0.02, halfD + 0.52));
 
-  // Exterior walls with front doorway at x=0 (width 1.3m, height 2.35m)
+  // Exterior walls with front doorway at x=0 (width 1.32m, height 2.35m) AND real see-through window cutouts!
   const doorW = 1.32;
   const doorH = 2.35;
   const sideW = (w - doorW) / 2;
-  addLocalWall(bGroup, colliders, sideW, H, WT, extMat, -(doorW / 2 + sideW / 2), H / 2 + 0.08, halfD - WT / 2);
-  addLocalWall(bGroup, colliders, sideW, H, WT, extMat, doorW / 2 + sideW / 2, H / 2 + 0.08, halfD - WT / 2);
-  bGroup.add(makeBox(doorW, H - doorH, WT, extMat, 0, doorH + (H - doorH) / 2 + 0.08, halfD - WT / 2));
-
-  // Back wall, Left wall, Right wall
-  addLocalWall(bGroup, colliders, w, H, WT, extMat, 0, H / 2 + 0.08, -halfD + WT / 2);
-  addLocalWall(bGroup, colliders, WT, H, d, extMat, -halfW + WT / 2, H / 2 + 0.08, 0);
-  addLocalWall(bGroup, colliders, WT, H, d, extMat, halfW - WT / 2, H / 2 + 0.08, 0);
-
-  // Subtle interior wall liner panels on the 4 exterior walls for warm indoor colors
-  bGroup.add(makeBox(sideW - 0.1, H - 0.1, 0.03, inMat, -(doorW / 2 + sideW / 2), H / 2 + 0.08, halfD - WT - 0.015));
-  bGroup.add(makeBox(sideW - 0.1, H - 0.1, 0.03, inMat, doorW / 2 + sideW / 2, H / 2 + 0.08, halfD - WT - 0.015));
-  bGroup.add(makeBox(w - 0.4, H - 0.1, 0.03, inMat, 0, H / 2 + 0.08, -halfD + WT + 0.015));
-  bGroup.add(makeBox(0.03, H - 0.1, d - 0.4, inMat, -halfW + WT + 0.015, H / 2 + 0.08, 0));
-  bGroup.add(makeBox(0.03, H - 0.1, d - 0.4, inMat, halfW - WT - 0.015, H / 2 + 0.08, 0));
-
-  // Door Frame
-  bGroup.add(makeBox(0.12, doorH + 0.12, 0.28, trimMat, -doorW / 2 - 0.04, doorH / 2 + 0.08, halfD - WT / 2));
-  bGroup.add(makeBox(0.12, doorH + 0.12, 0.28, trimMat, doorW / 2 + 0.04, doorH / 2 + 0.08, halfD - WT / 2));
-  bGroup.add(makeBox(doorW + 0.2, 0.12, 0.28, trimMat, 0, doorH + 0.12, halfD - WT / 2));
-
-  // Windows (glowing from outside, visible from inside)
   const winW = isShop ? 2.4 : 1.5;
   const winH = isShop ? 1.85 : 1.3;
   const winY = isShop ? 1.48 : 1.68;
-  addWallWindow(bGroup, -w * 0.29, winY, halfD + 0.02, winW, winH, 0);
-  addWallWindow(bGroup, w * 0.29, winY, halfD + 0.02, winW, winH, 0);
-  addWallWindow(bGroup, -halfW - 0.02, 1.68, d * 0.2, 1.3, 1.25, -Math.PI / 2);
-  addWallWindow(bGroup, halfW + 0.02, 1.68, d * 0.2, 1.3, 1.25, Math.PI / 2);
+  const frontZ = halfD - WT / 2;
+  const isTwoFloorShell = H > 5.0;
+  const f1H = isTwoFloorShell ? 3.25 : H;
+
+  // Solid full-wall colliders (you can see through windows, not walk through them!)
+  colliders.push({ minX: -halfW, maxX: -doorW / 2, minZ: frontZ - WT / 2, maxZ: frontZ + WT / 2, enabled: true, floor: 'all' });
+  colliders.push({ minX: doorW / 2, maxX: halfW, minZ: frontZ - WT / 2, maxZ: frontZ + WT / 2, enabled: true, floor: 'all' });
+  colliders.push({ minX: -halfW, maxX: -halfW + WT, minZ: -halfD, maxZ: halfD, enabled: true, floor: 'all' });
+  colliders.push({ minX: halfW - WT, maxX: halfW, minZ: -halfD, maxZ: halfD, enabled: true, floor: 'all' });
+
+  // Ground-floor Front Left & Right walls with real see-through windows
+  addWindowedWallX(bGroup, -halfW, -doorW / 2, 0.08, f1H, frontZ, WT, extMat, inMat, -w * 0.29, winY, winW, winH, -1, halfW - 0.1);
+  addWindowedWallX(bGroup, doorW / 2, halfW, 0.08, f1H, frontZ, WT, extMat, inMat, w * 0.29, winY, winW, winH, -1, halfW - 0.1);
+  bGroup.add(makeBox(doorW, f1H - doorH, WT, extMat, 0, doorH + (f1H - doorH) / 2 + 0.08, frontZ));
+
+  // Ground-floor Left & Right walls with real see-through windows
+  const sideWin = (side) => (side === fireplaceSide ? [halfD - 0.95, 1.68, 1.0, 1.25] : [d * 0.2, 1.68, 1.3, 1.25]);
+  addWindowedWallZ(bGroup, -halfD, halfD, 0.08, f1H, -halfW + WT / 2, WT, extMat, inMat, ...sideWin(-1), 1, halfD - 0.1);
+  addWindowedWallZ(bGroup, -halfD, halfD, 0.08, f1H, halfW - WT / 2, WT, extMat, inMat, ...sideWin(1), -1, halfD - 0.1);
+
+  // If 2-story, add Upper-floor walls with real see-through windows too!
+  if (isTwoFloorShell) {
+    const f2Y = 0.08 + f1H;
+    const f2H = H - f1H;
+    addWindowedWallX(bGroup, -halfW, 0, f2Y, f2H, frontZ, WT, extMat, inMat, -w * 0.29, f1H + 1.65, 1.45, 1.25, -1, halfW - 0.1);
+    addWindowedWallX(bGroup, 0, halfW, f2Y, f2H, frontZ, WT, extMat, inMat, w * 0.29, f1H + 1.65, 1.45, 1.25, -1, halfW - 0.1);
+    addWindowedWallZ(bGroup, -halfD, halfD, f2Y, f2H, -halfW + WT / 2, WT, extMat, inMat, 0.2, f1H + 1.65, 1.3, 1.2, 1, halfD - 0.1);
+    addWindowedWallZ(bGroup, -halfD, halfD, f2Y, f2H, halfW - WT / 2, WT, extMat, inMat, 0.2, f1H + 1.65, 1.3, 1.2, -1, halfD - 0.1);
+  }
+
+  // Back wall (solid with interior liner)
+  addLocalWall(bGroup, colliders, w, H, WT, extMat, 0, H / 2 + 0.08, -halfD + WT / 2);
+  bGroup.add(makeBox(w - 0.4, H - 0.1, 0.03, inMat, 0, H / 2 + 0.08, -halfD + WT + 0.015));
+
+  // Wallpaper above the doorway on the inside, matching the liners on either side
+  bGroup.add(makeBox(doorW, f1H - doorH, 0.03, inMat, 0, doorH + (f1H - doorH) / 2 + 0.08, frontZ - WT / 2 - 0.015, false, true));
+
+  // Door Frame: trim laps slightly into the opening so it never shares a plane with the wall's cut edges
+  const trimD = WT + 0.12;
+  const lap = 0.015;
+  const postW = 0.11 + lap;
+  const postH = doorH - lap;
+  const postX = doorW / 2 - lap + postW / 2;
+  bGroup.add(makeBox(postW, postH, trimD, trimMat, -postX, 0.08 + postH / 2, frontZ));
+  bGroup.add(makeBox(postW, postH, trimD, trimMat, postX, 0.08 + postH / 2, frontZ));
+  bGroup.add(makeBox(doorW + 0.24, 0.12 + lap, trimD + 0.02, trimMat, 0, 0.08 + postH + (0.12 + lap) / 2, frontZ));
 
   // Hinged Front Door
   const doorPivot = new THREE.Group();
-  doorPivot.position.set(-doorW / 2 + 0.02, 0.08, halfD - WT / 2);
+  // Hinged on the room-side face of the frame, so the open door swings clear of the post
+  const leafW = doorW - lap * 2 - 0.02;
+  const leafH = doorH - lap - 0.03;
+  const leafT = 0.08;
+  doorPivot.position.set(-leafW / 2, 0.08, frontZ - trimD / 2);
   const doorMat = sharedMat({
     color: isShop ? '#451a03' : ['#6b1d1d', '#1e3a2f', '#3b2416', '#1e293b'][Math.floor(rng() * 4)],
     roughness: 0.55,
   });
-  const doorLeaf = makeBox(doorW - 0.06, doorH - 0.04, 0.08, doorMat, (doorW - 0.06) / 2, (doorH - 0.04) / 2, 0, true);
+  const doorLeaf = makeBox(leafW, leafH, leafT, doorMat, leafW / 2, 0.015 + leafH / 2, leafT / 2, true);
   const knob = new THREE.Mesh(
     new THREE.SphereGeometry(0.055, 8, 8),
     sharedMat({ color: '#f59e0b', metalness: 0.85, roughness: 0.25 })
   );
-  knob.position.set(doorW - 0.22, 1.02, 0.07);
+  knob.position.set(leafW - 0.14, 1.02, leafT + 0.03);
   const knobIn = knob.clone();
-  knobIn.position.z = -0.07;
+  knobIn.position.z = -0.03;
   doorPivot.add(doorLeaf, knob, knobIn);
-  addWreath(doorPivot, (doorW - 0.06) / 2, 1.52, 0.07);
+  addWreath(doorPivot, leafW / 2, 1.52, leafT + 0.03);
   bGroup.add(doorPivot);
 
   const doorCollider = {
@@ -1379,6 +1695,7 @@ function createBuildingShell(def, x, z, rotY, isShop, rng, wallH = 3.25) {
 
   const doorRecord = {
     pivot: doorPivot,
+    openAngle: Math.PI * 0.5,
     localX: 0,
     localZ: halfD - WT / 2,
     open: false,
@@ -1399,6 +1716,9 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     (styleDef.style === 'chalet' && rng() < 0.55);
   const floorH = 3.25;
   const totalH = isTwoStory ? floorH * 2 : floorH;
+  // On 2-story houses, keep fireplace on the LEFT wall so the right-side stairs stay completely unobstructed!
+  const treeSide = isTwoStory ? 1 : (rng() < 0.5 ? -1 : 1);
+  const fpSide = -treeSide;
   const { bGroup, colliders, doorRecord, H, WT, w, d, halfW, halfD, inMat } = createBuildingShell(
     styleDef,
     x,
@@ -1406,19 +1726,14 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     rotY,
     false,
     rng,
-    totalH
+    totalH,
+    fpSide
   );
   const stairZones = [];
   const upperFloorY = floorH + 0.08;
   const upperStyle = isTwoStory ? (rng() < 0.5 ? 'loft' : 'bedrooms') : 'none';
 
-  // Second-story exterior windows
-  if (isTwoStory) {
-    addWallWindow(bGroup, -w * 0.29, floorH + 1.65, halfD + 0.02, 1.45, 1.25, 0);
-    addWallWindow(bGroup, w * 0.29, floorH + 1.65, halfD + 0.02, 1.45, 1.25, 0);
-    addWallWindow(bGroup, -halfW - 0.02, floorH + 1.65, 0.2, 1.3, 1.2, -Math.PI / 2);
-    addWallWindow(bGroup, halfW + 0.02, floorH + 1.65, 0.2, 1.3, 1.2, Math.PI / 2);
-  }
+  // Second-story exterior windows are now cut directly into the wall shell above!
 
   // Porch pillars on Colonial / Victorian
   if (styleDef.style === 'colonial' || styleDef.style === 'victorian') {
@@ -1450,8 +1765,6 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
   addLocalWall(bGroup, colliders, 0.16, downPartH, divLen, inMat, 0, downPartY, -halfD + WT + divLen / 2 + 0.02, false, 'down');
 
   // ----- LIVING ROOM (Front Half) -----
-  // On 2-story houses, keep fireplace on the LEFT wall so the right-side stairs stay completely unobstructed!
-  const treeSide = isTwoStory ? 1 : (rng() < 0.5 ? -1 : 1);
   const treeX = isTwoStory ? halfW - 2.35 : treeSide * (halfW - 1.95);
   const treeZ = isTwoStory ? halfD - 1.65 : halfD - 2.05;
   queueTree(bGroup, treeX, 0.08, treeZ, createRNG(Math.floor(rng() * 1e9)), selectedDetail, 1, 26);
@@ -1465,7 +1778,6 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
   });
 
   // Opposite side: cozy fireplace (NOT tree fire!) + rug + sofa + coffee table
-  const fpSide = -treeSide;
   const fpX = fpSide * (halfW - WT - 0.35);
   const fpZ = 2.05;
   const brickMat = sharedMat({ color: '#6b3428', roughness: 0.92 });
@@ -1479,7 +1791,8 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
   fpFire.group.rotation.y = fpSide > 0 ? -Math.PI / 2 : Math.PI / 2;
   bGroup.add(fpFire.group);
   fireplaceUpdaters.push({ fire: fpFire, wx: x, wz: z });
-  addFramedArt(bGroup, fpX - fpSide * 0.35, 2.25, fpZ, fpSide > 0 ? -Math.PI / 2 : Math.PI / 2, 'preset=landscape&size=64&currentMode=highcolor');
+  // Hung on the chimney wall above the mantel
+  addFramedArt(bGroup, fpSide * (halfW - WT - 0.06), 2.25, fpZ, fpSide > 0 ? -Math.PI / 2 : Math.PI / 2, LANDSCAPE_ART);
 
   // Living Room Rug
   const rugColors = ['#7f1d1d', '#1e3a5f', '#14532d', '#581c87'];
@@ -1514,7 +1827,16 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     enabled: true,
   });
 
-  addPendantLight(bGroup, { x: 0, z: 2.2 }, H);
+  // 1F ceiling: the roofline on one-story houses, the underside of the 2F slab otherwise.
+  // Lofts leave the living room open to the roof, so its pendant hangs on a long cord instead.
+  const ceil1Y = isTwoStory ? upperFloorY - 0.14 : H - 0.04;
+  const livingZ = (partZ + halfD - WT) / 2;
+  const backRoomZ = (partZ - halfD + WT) / 2;
+  if (upperStyle === 'loft') {
+    addRoomLight(bGroup, 0, H - 0.04, livingZ, { cord: H - 3.3, intensity: 13, main: true });
+  } else {
+    addRoomLight(bGroup, 0, ceil1Y, livingZ, { intensity: 11, main: true });
+  }
 
   // ----- KITCHEN & DINING (Back-Left Room) -----
   const kFloor = makeBox(halfW - WT, 0.02, halfD + partZ - WT, sharedMat({ color: '#d6d3cd', roughness: 0.55 }), -halfW / 2, 0.085, (partZ - halfD) / 2);
@@ -1547,7 +1869,7 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     maxZ: dtZ + 0.55,
     enabled: true,
   });
-  addPendantLight(bGroup, { x: dtX, z: dtZ }, H);
+  addRoomLight(bGroup, (-halfW + WT) / 2, ceil1Y, backRoomZ);
 
   // ----- BEDROOM (Back-Right Room) -----
   const bX = halfW - 2.15;
@@ -1569,7 +1891,7 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
   // Dresser & Painting
   bGroup.add(makeBox(1.4, 0.92, 0.52, woodMat, halfW - WT - 1.1, 0.54, -1.65));
   addFramedArt(bGroup, bX, 2.0, -halfD + WT + 0.05, 0, 'preset=portrait&size=64&currentMode=highcolor');
-  addPendantLight(bGroup, { x: halfW * 0.52, z: -2.4 }, H);
+  addRoomLight(bGroup, (halfW - WT) / 2, ceil1Y, backRoomZ);
 
   // Spawn 1 hidden cosmic orb inside each house (including upstairs on 2-story homes!)
   const orbSpots = [
@@ -1633,7 +1955,7 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
       // Cozy loft rug, armchair & lamp
       bGroup.add(makeBox(3.6, 0.025, 2.4, sharedMat({ color: '#1e3a5f', roughness: 0.95 }), -2.2, upperFloorY + 0.02, -1.9));
       bGroup.add(makeBox(1.1, 0.72, 1.0, sharedMat({ color: '#7c2d12', roughness: 0.85 }), -2.2, upperFloorY + 0.36, -2.6));
-      addPendantLight(bGroup, { x: -2.2, z: -1.8 }, totalH);
+      addRoomLight(bGroup, (leftEdge + splitX) / 2, totalH - 0.04, (backEdge + frontEdge) / 2);
       orbSpots.push({ x: -2.5, z: -1.6, y: upperFloorY + 1.15 });
     } else {
       // Upper Hallway + 2 Additional Bedrooms (inset inside exterior wall faces)
@@ -1647,14 +1969,17 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
       const ub1Z = 2.4;
       bGroup.add(makeBox(1.6, 0.42, 2.0, woodMat, ub1X, upperFloorY + 0.21, ub1Z));
       bGroup.add(makeBox(1.52, 0.2, 1.35, sharedMat({ color: '#1d4ed8', roughness: 0.85 }), ub1X, upperFloorY + 0.48, ub1Z + 0.2));
-      addFramedArt(bGroup, ub1X, upperFloorY + 1.9, halfD - WT - 0.05, Math.PI, 'preset=landscape&size=64&currentMode=highcolor');
+      // On the side wall beside the bed (the front wall has a window here)
+      addFramedArt(bGroup, -halfW + WT + 0.06, upperFloorY + 1.75, ub1Z, Math.PI / 2, LANDSCAPE_ART);
       // Extra Bedroom 2 (Back-left upstairs)
       const ub2X = -halfW + 2.2;
       const ub2Z = -halfD + 1.6;
       bGroup.add(makeBox(1.6, 0.42, 2.0, woodMat, ub2X, upperFloorY + 0.21, ub2Z));
       bGroup.add(makeBox(1.52, 0.2, 1.35, sharedMat({ color: '#991b1b', roughness: 0.85 }), ub2X, upperFloorY + 0.48, ub2Z + 0.2));
-      addPendantLight(bGroup, { x: -2.0, z: -2.4 }, totalH);
-      addPendantLight(bGroup, { x: -2.0, z: 2.2 }, totalH);
+      const upBackZ = (backEdge + hallZ) / 2;
+      addRoomLight(bGroup, (leftEdge - 0.5) / 2, totalH - 0.04, upBackZ);
+      addRoomLight(bGroup, (rightEdge - 0.5) / 2, totalH - 0.04, upBackZ);
+      addRoomLight(bGroup, (leftEdge + splitX) / 2, totalH - 0.04, (hallZ + frontEdge) / 2);
       orbSpots.push({ x: -halfW + 1.5, z: 2.8, y: upperFloorY + 1.15 });
       orbSpots.push({ x: -halfW + 1.6, z: -halfD + 2.4, y: upperFloorY + 1.15 });
     }
@@ -1675,15 +2000,6 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
   bakeStaticMeshes(bGroup, [doorRecord.pivot, fpFire.group]);
   villageGroup.add(bGroup);
 
-  const interiorLights = [
-    new THREE.Vector3(0, 2.5, 2.2),
-    new THREE.Vector3(dtX, 2.5, dtZ),
-    new THREE.Vector3(halfW * 0.52, 2.5, -2.4),
-  ];
-  for (const lPos of interiorLights) {
-    addVisibleCeilingFixture(bGroup, lPos.x, 3.35, lPos.z);
-  }
-
   const record = {
     name: `${styleDef.label}${isTwoStory ? ' (2F)' : ''} #${idx + 1}`,
     type: 'house',
@@ -1699,7 +2015,6 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     halfD,
     colliders,
     door: doorRecord,
-    interiorLights,
   };
   doorRecord.building = record;
   doors.push(doorRecord);
@@ -1815,8 +2130,8 @@ function buildShop(def, x, z, rotY, rng) {
     bGroup.add(makeBox(3.2, 0.86, 1.1, woodMat, 0, 0.5, -halfD + 1.3));
   }
 
-  addPendantLight(bGroup, { x: 0, z: 2.0 }, H);
-  addPendantLight(bGroup, { x: 0, z: -2.8 }, H);
+  addRoomLight(bGroup, 0, H - 0.04, (partZ + halfD - WT) / 2, { intensity: 11, main: true });
+  addRoomLight(bGroup, 0, H - 0.04, (partZ - halfD + WT) / 2);
 
   // Spawn 1 hidden cosmic orb inside each shop (back room or behind counter)
   const sSpots = [
@@ -1839,14 +2154,6 @@ function buildShop(def, x, z, rotY, rng) {
   bakeStaticMeshes(bGroup, [doorRecord.pivot]);
   villageGroup.add(bGroup);
 
-  const interiorLights = [
-    new THREE.Vector3(0, 2.5, 2.0),
-    new THREE.Vector3(0, 2.5, -2.8),
-  ];
-  for (const lPos of interiorLights) {
-    addVisibleCeilingFixture(bGroup, lPos.x, 3.35, lPos.z);
-  }
-
   const record = {
     name: def.name,
     type: 'shop',
@@ -1858,7 +2165,6 @@ function buildShop(def, x, z, rotY, rng) {
     halfD,
     colliders,
     door: doorRecord,
-    interiorLights,
   };
   doorRecord.building = record;
   doors.push(doorRecord);
@@ -1907,6 +2213,8 @@ let isTheaterStage = false;
 let isModernStage = false;
 let isMallStage = false;
 let isAquariumStage = false;
+let isTreeFarmStage = false;
+let treeFarmUpdater = null;
 let aquariumUpdater = null;
 let spawnGraceTimer = 0;
 let factoryColliders = [];
@@ -1962,38 +2270,6 @@ const GIFT_RIBBON_COLORS = ['#facc15', '#f8fafc', '#fde68a', '#fda4af', '#7dd3fc
 const GEM_COLORS = ['#fb7185', '#38bdf8', '#34d399', '#c084fc', '#fde047', '#2dd4bf', '#f472b6', '#fb923c'];
 const _gemGeo = new THREE.OctahedronGeometry(0.22, 0);
 _gemGeo.userData.shared = true;
-
-function addVisibleCeilingFixture(parent, x, ceilY, z) {
-  const stem = makeBox(0.08, 0.34, 0.08, sharedMat({ color: '#1e293b', roughness: 0.5 }), x, ceilY - 0.17, z, false, false);
-  const canopy = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.16, 0.18, 0.06, 10),
-    sharedMat({ color: '#334155', roughness: 0.45, metalness: 0.5 })
-  );
-  canopy.position.set(x, ceilY - 0.03, z);
-  const bulb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 10, 8),
-    new THREE.MeshBasicMaterial({ color: '#fef3c7' })
-  );
-  bulb.position.set(x, ceilY - 0.42, z);
-  const shade = new THREE.Mesh(
-    new THREE.ConeGeometry(0.42, 0.24, 12, 1, true),
-    sharedMat({ color: '#fef08a', emissive: '#f59e0b', emissiveIntensity: 0.65, side: THREE.DoubleSide, roughness: 0.35 })
-  );
-  shade.position.set(x, ceilY - 0.34, z);
-  const glowCone = new THREE.Mesh(
-    new THREE.ConeGeometry(1.55, 2.8, 12, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: '#fde68a',
-      transparent: true,
-      opacity: 0.09,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    })
-  );
-  glowCone.position.set(x, ceilY - 1.8, z);
-  parent.add(stem, canopy, bulb, shade, glowCone);
-}
 
 function createFloatingGiftBox(x, baseY, z, rng) {
   const w = 0.72 + rng() * 0.58;
@@ -2144,6 +2420,19 @@ function createFloatingGiftBox(x, baseY, z, rng) {
   });
 }
 
+function createSparkMaterial() {
+  return new THREE.PointsMaterial({
+    map: getOrbParticleTex(),
+    size: 0.28,
+    vertexColors: true,
+    transparent: true,
+    opacity: 1.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+}
+
 function openGiftBox(gb) {
   if (gb.opened) return;
   if (gb.carriedBy) {
@@ -2184,16 +2473,7 @@ function openGiftBox(gb) {
   const sparkGeo = new THREE.BufferGeometry();
   sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
   sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
-  const sparkMat = new THREE.PointsMaterial({
-    map: getOrbParticleTex(),
-    size: 0.28,
-    vertexColors: true,
-    transparent: true,
-    opacity: 1.0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-  });
+  const sparkMat = createSparkMaterial();
   const sparkPts = new THREE.Points(sparkGeo, sparkMat);
   sparkPts.frustumCulled = false;
   villageGroup.add(sparkPts);
@@ -2202,8 +2482,7 @@ function openGiftBox(gb) {
   // Spawn present reward based on assigned contents (at least 2 of 5 presents contain powerups!)
   const content = gb.contents || 'gems';
   if (content === 'powerup') {
-    const pKinds = ['triple-shot', 'power-shot', 'speed-boost', 'rapid-fire', 'scatter-shot'];
-    const kind = pKinds[Math.floor(Math.random() * pKinds.length)];
+    const kind = POWERUP_KINDS[Math.floor(Math.random() * POWERUP_KINDS.length)];
     spawnPowerupCard(gb.x, gb.z, kind);
     showOrbToast('🎁 Opened a Gift Box! A Powerup popped out!');
   } else if (content === 'snowball-5') {
@@ -2318,6 +2597,14 @@ function spawnStageGiftBoxes(layout, rng) {
       [14.5, 0.55, -8.0],
       [0, 0.55, -26.5],
     ];
+  } else if (layout === 'tree-farm') {
+    spots = [
+      [-9.5, 0.55, 5.5],
+      [9.5, 0.55, -3.5],
+      [0, 0.55, -18],
+      [-31, 0.55, 2],
+      [31, 0.55, -2.5],
+    ];
   } else if (layout === 'aquarium') {
     spots = [
       [-12.0, 0.55, 16.5],
@@ -2336,7 +2623,7 @@ function spawnStageGiftBoxes(layout, rng) {
     ];
   }
   // Guarantee 5 presents with AT LEAST 2 containing powerups!
-  // On Stages 21-60, add 1 extra present with a GUARANTEED 5-snowball pack!
+  // On loops 2 and 3, add 1 extra present with a GUARANTEED 5-snowball pack!
   const contentDeck = ['powerup', 'powerup'];
   const extraPool = ['snowball-5', 'heart', 'gems', 'gems', 'powerup'];
   while (contentDeck.length < spots.length) {
@@ -2352,14 +2639,14 @@ function spawnStageGiftBoxes(layout, rng) {
     const gb = giftBoxes[giftBoxes.length - 1];
     if (gb) gb.contents = contentDeck[i];
   }
-  if (stageNum >= 21 && spots.length > 0) {
+  if (getStageLoop(stageNum) >= 1 && spots.length > 0) {
     const [bx, by, bz] = spots[0];
     createFloatingGiftBox(bx + 2.4, by, bz + 1.4, rng);
     const extraGb = giftBoxes[giftBoxes.length - 1];
     if (extraGb) extraGb.contents = 'snowball-5';
   }
   // Raccoon thief is introduced starting in Stage 2 (loop-aware baseStage)!
-  const baseStage = ((stageNum - 1) % 20) + 1;
+  const baseStage = getBaseStage(stageNum);
   const raccoonCount = baseStage >= 2 ? 2 : 0;
   for (let ri = 0; ri < raccoonCount; ri++) {
     const sp = spots[ri % spots.length];
@@ -2589,13 +2876,10 @@ function createStage03Fountain() {
 }
 
 // ---------- Powerup Card Textures (Triple Shot & Power Shot) ----------
-let _tripleCardTex = null;
-let _powerCardTex = null;
-let _speedCardTex = null;
+const POWERUP_KINDS = ['triple-shot', 'power-shot', 'speed-boost', 'rapid-fire', 'scatter-shot'];
+const _cardTexCache = new Map();
 function getPowerupCardTex(kind) {
-  if (kind === 'triple-shot' && _tripleCardTex) return _tripleCardTex;
-  if (kind === 'power-shot' && _powerCardTex) return _powerCardTex;
-  if (kind === 'speed-boost' && _speedCardTex) return _speedCardTex;
+  if (_cardTexCache.has(kind)) return _cardTexCache.get(kind);
 
   const c = document.createElement('canvas');
   c.width = 256;
@@ -2693,6 +2977,52 @@ function getPowerupCardTex(kind) {
     ctx.font = 'bold 20px sans-serif';
     ctx.fillStyle = '#6ee7b7';
     ctx.fillText('STACKABLE', 128, 294);
+  } else if (kind === 'rapid-fire' || kind === 'scatter-shot') {
+    const isRapid = kind === 'rapid-fire';
+    const glow = isRapid ? '#fbbf24' : '#c084fc';
+    const drawBall = (bx, by, r) => {
+      const bg = ctx.createRadialGradient(bx - r * 0.2, by - r * 0.2, 2, bx, by, r);
+      bg.addColorStop(0, '#ffffff');
+      bg.addColorStop(0.6, isRapid ? '#fef3c7' : '#f3e8ff');
+      bg.addColorStop(1, glow);
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(bx, by, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    ctx.strokeStyle = glow;
+    ctx.lineWidth = 7;
+    if (isRapid) {
+      // A stream of snowballs in quick succession
+      for (const dy of [-26, 0, 26]) {
+        ctx.beginPath();
+        ctx.moveTo(34, 132 + dy);
+        ctx.lineTo(78 - Math.abs(dy) * 0.4, 132 + dy);
+        ctx.stroke();
+      }
+      drawBall(98, 132, 16);
+      drawBall(138, 132, 21);
+      drawBall(188, 132, 28);
+    } else {
+      // One hit bursting into three smaller snowballs
+      for (const a of [-90, 30, 150]) {
+        const dx = Math.cos((a * Math.PI) / 180);
+        const dy = Math.sin((a * Math.PI) / 180);
+        ctx.beginPath();
+        ctx.moveTo(128 + dx * 30, 140 + dy * 30);
+        ctx.lineTo(128 + dx * 62, 140 + dy * 62);
+        ctx.stroke();
+        drawBall(128 + dx * 74, 140 + dy * 74, 19);
+      }
+      drawBall(128, 140, 32);
+    }
+    ctx.fillStyle = isRapid ? '#fef3c7' : '#f3e8ff';
+    ctx.font = `bold ${isRapid ? 32 : 27}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(isRapid ? 'RAPID FIRE' : 'SCATTER SHOT', 128, 258);
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillStyle = glow;
+    ctx.fillText(isRapid ? 'HOLD TO FIRE' : 'BURSTS ON HIT', 128, 288);
   } else {
     ctx.strokeStyle = '#60a5fa';
     ctx.lineWidth = 8;
@@ -2723,9 +3053,7 @@ function getPowerupCardTex(kind) {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.userData.shared = true;
-  if (kind === 'triple-shot') _tripleCardTex = tex;
-  else if (kind === 'speed-boost') _speedCardTex = tex;
-  else _powerCardTex = tex;
+  _cardTexCache.set(kind, tex);
   return tex;
 }
 
@@ -2789,9 +3117,8 @@ function spawnHeartDrop(x, z, isGolden = false) {
   });
 }
 
-function spawnPowerupCard(x, z, kind) {
-  const baseY = stageGroundY + 0.97;
-  const mat = new THREE.MeshStandardMaterial({
+function createPowerupCardMaterial(kind) {
+  return new THREE.MeshStandardMaterial({
     map: getPowerupCardTex(kind),
     emissive:
       kind === 'triple-shot'
@@ -2807,7 +3134,11 @@ function spawnPowerupCard(x, z, kind) {
     roughness: 0.25,
     metalness: 0.2,
   });
-  const card = new THREE.Mesh(_cardGeo, mat);
+}
+
+function spawnPowerupCard(x, z, kind) {
+  const baseY = stageGroundY + 0.97;
+  const card = new THREE.Mesh(_cardGeo, createPowerupCardMaterial(kind));
   card.position.set(x, baseY, z);
   villageGroup.add(card);
   snowballPickups.push({
@@ -2823,9 +3154,8 @@ function spawnPowerupCard(x, z, kind) {
   });
 }
 
-function spawnSingleGemDrop(x, z) {
-  const col = GEM_COLORS[Math.floor(Math.random() * GEM_COLORS.length)];
-  const gemMat = new THREE.MeshPhysicalMaterial({
+function createGemMaterial(col) {
+  return new THREE.MeshPhysicalMaterial({
     color: col,
     emissive: col,
     emissiveIntensity: 0.55,
@@ -2836,6 +3166,11 @@ function spawnSingleGemDrop(x, z) {
     clearcoat: 1.0,
     clearcoatRoughness: 0.06,
   });
+}
+
+function spawnSingleGemDrop(x, z) {
+  const col = GEM_COLORS[Math.floor(Math.random() * GEM_COLORS.length)];
+  const gemMat = createGemMaterial(col);
   const gem = new THREE.Mesh(_gemGeo, gemMat);
   const startY = stageGroundY + 0.95;
   gem.position.set(x, startY, z);
@@ -2857,10 +3192,10 @@ function spawnSingleGemDrop(x, z) {
 }
 
 function spawnEnemyDrop(x, z) {
-  // Enemies can drop single snowballs, hearts, or single jewels — and on Stages 41-60, 5-snowball sets too!
+  // Enemies can drop single snowballs, hearts, or single jewels — and on loop 3, 5-snowball sets too!
   const sbY = stageGroundY + 0.82;
   if (snowballAmmo === 0) {
-    spawnSnowballPickup(x, sbY, z, Math.random, stageNum >= 41 ? 5 : 1);
+    spawnSnowballPickup(x, sbY, z, Math.random, getStageLoop(stageNum) >= 2 ? 5 : 1);
     return;
   }
   if (lives === 1 && Math.random() < 0.65) {
@@ -2868,7 +3203,7 @@ function spawnEnemyDrop(x, z) {
     return;
   }
   const roll = Math.random();
-  if (stageNum >= 41 && roll < 0.24) {
+  if (getStageLoop(stageNum) >= 2 && roll < 0.24) {
     spawnSnowballPickup(x, sbY, z, Math.random, 5);
   } else if (roll < 0.48) {
     spawnSnowballPickup(x, sbY, z, Math.random, 1);
@@ -2880,6 +3215,10 @@ function spawnEnemyDrop(x, z) {
 }
 
 function showStageBanner(n) {
+  if (stageLoad) {
+    stageLoad.bannerStage = n; // shown once loading finishes
+    return;
+  }
   if (!stageBannerEl || !stageBannerTitleEl) return;
   stageBannerTitleEl.textContent = formatStage(n);
   stageBannerEl.classList.add('visible');
@@ -2887,6 +3226,19 @@ function showStageBanner(n) {
   stageBannerTimer = setTimeout(() => {
     stageBannerEl.classList.remove('visible');
   }, 3600);
+}
+
+// Starting the audio system takes a moment, so do it on the click or key press that starts play
+// rather than on the first throw. (Browsers only allow audio after a user gesture.)
+function warmUpAudio() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!orbAudioCtx) orbAudioCtx = new AudioCtx();
+    if (orbAudioCtx.state === 'suspended') orbAudioCtx.resume();
+  } catch {
+    // Ignore audio errors
+  }
 }
 
 function playGameSfx(kind) {
@@ -2939,43 +3291,8 @@ function playGameSfx(kind) {
 }
 
 // ---------- Swirling Portal ----------
-function spawnPortal() {
-  if (activePortal) return;
-  const px = isForestHutsStage ? 0 : 0;
-  const pz = isBoardwalkStage
-    ? 8.2
-    : isFactoryStage
-      ? 0
-      : isCityStage
-        ? -7.5
-        : isForestHutsStage
-          ? -5.5
-          : isHotelStage
-            ? 4.0
-            : isTheaterStage
-              ? 9.0
-              : isModernStage
-                ? 0
-                : isMallStage
-                  ? 10.0
-                  : isAquariumStage
-                    ? -15.5
-                    : -8.5;
-  const py = (isBoardwalkStage ? BOARDWALK_DECK_Y : 0) + 2.35;
-  const pGroup = new THREE.Group();
-  pGroup.position.set(px, py, pz);
-
-  const ringMat = new THREE.MeshStandardMaterial({
-    color: '#c084fc',
-    emissive: '#a855f7',
-    emissiveIntensity: 1.9,
-    roughness: 0.2,
-    metalness: 0.6,
-  });
-  const outerRing = new THREE.Mesh(new THREE.TorusGeometry(1.75, 0.2, 16, 48), ringMat);
-  pGroup.add(outerRing);
-
-  const swirlMat = new THREE.ShaderMaterial({
+function createPortalSwirlMaterial() {
+  return new THREE.ShaderMaterial({
     uniforms: { uTime: { value: 0 } },
     vertexShader: `
       varying vec2 vUv;
@@ -3003,6 +3320,45 @@ function spawnPortal() {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
+}
+
+function spawnPortal() {
+  if (activePortal) return;
+  const px = isForestHutsStage ? 0 : 0;
+  const pz = isBoardwalkStage
+    ? 8.2
+    : isFactoryStage
+      ? 0
+      : isCityStage
+        ? -7.5
+        : isForestHutsStage
+          ? -5.5
+          : isHotelStage
+            ? 4.0
+            : isTheaterStage
+              ? 9.0
+              : isModernStage
+                ? 0
+                : isMallStage
+                  ? 10.0
+                  : isAquariumStage
+                    ? -15.5
+                    : -8.5; // village square and tree farm
+  const py = (isBoardwalkStage ? BOARDWALK_DECK_Y : 0) + 2.35;
+  const pGroup = new THREE.Group();
+  pGroup.position.set(px, py, pz);
+
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: '#c084fc',
+    emissive: '#a855f7',
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
+    metalness: 0.6,
+  });
+  const outerRing = new THREE.Mesh(new THREE.TorusGeometry(1.75, 0.2, 16, 48), ringMat);
+  pGroup.add(outerRing);
+
+  const swirlMat = createPortalSwirlMaterial();
   const disc = new THREE.Mesh(new THREE.CircleGeometry(1.68, 40), swirlMat);
   pGroup.add(disc);
   villageGroup.add(pGroup);
@@ -3028,7 +3384,9 @@ function spawnPortal() {
                     ? '🌀 All orbs found! A giant portal has opened by the Galleria Ice Rink!'
                     : isAquariumStage
                       ? '🌀 All orbs found! A giant portal has opened in the North Reef Gallery!'
-                      : '🌀 All orbs found! A giant portal has opened in Town Square!'
+                      : isTreeFarmStage
+                        ? '🌀 All orbs found! A giant portal has opened behind the farm’s big tree!'
+                        : '🌀 All orbs found! A giant portal has opened in Town Square!'
   );
 }
 
@@ -3209,143 +3567,18 @@ function createRobotEnemy(x, z, rng) {
 
 function createRaccoonEnemy(x, z, rng) {
   const g = new THREE.Group();
-  const baseY = isBoardwalkStage ? BOARDWALK_DECK_Y : 0;
-  g.position.set(x, baseY, z);
-
-  // Low-poly faceted materials matching the reference image
-  const furMat = sharedMat({ color: '#6e6a66', roughness: 0.9, flatShading: true });
-  const lightFurMat = sharedMat({ color: '#d8d3c8', roughness: 0.9, flatShading: true });
-  const darkMat = sharedMat({ color: '#24211f', roughness: 0.85, flatShading: true });
-  const eyeMat = sharedMat({ color: '#0f172a', roughness: 0.2, metalness: 0.35 });
-  const glintMat = sharedMat({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 0.9 });
-
-  const bodyPivot = new THREE.Group();
-  bodyPivot.position.y = 0.95;
-  g.add(bodyPivot);
-
-  // 1. Torso + lighter cream-gray belly patch
-  const torso = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46, 0), furMat);
-  torso.scale.set(0.92, 1.24, 0.82);
-  torso.castShadow = true;
-  const belly = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), lightFurMat);
-  belly.scale.set(0.88, 1.15, 0.52);
-  belly.position.set(0, -0.04, 0.24);
-  bodyPivot.add(torso, belly);
-
-  // 2. Articulated Head (with bandit mask, pointed ears, cream snout, glossy eyes)
-  const head = new THREE.Group();
-  head.position.set(0, 0.68, 0.14);
-  const skull = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), furMat);
-  skull.scale.set(1.12, 0.92, 1.0);
-  skull.castShadow = true;
-  head.add(skull);
-
-  // Cream cheek tufts (left & right)
-  for (const side of [-1, 1]) {
-    const cheek = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.34, 4), lightFurMat);
-    cheek.rotation.z = side * -Math.PI * 0.45;
-    cheek.position.set(side * 0.34, -0.06, 0.12);
-    head.add(cheek);
-  }
-  // Dark bandit mask across both eyes
-  const mask = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.19, 0.18), darkMat);
-  mask.position.set(0, 0.04, 0.26);
-  head.add(mask);
-
-  // Cream brow stripe & cheek-to-nose snout
-  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.12), lightFurMat);
-  brow.position.set(0, 0.13, 0.28);
-  const snout = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.34, 5), lightFurMat);
-  snout.rotation.x = Math.PI / 2;
-  snout.position.set(0, -0.09, 0.36);
-  const nose = new THREE.Mesh(new THREE.DodecahedronGeometry(0.068, 0), darkMat);
-  nose.position.set(0, -0.06, 0.52);
-  head.add(brow, snout, nose);
-
-  // Glossy eyes with white glint
-  for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.056, 7, 6), eyeMat);
-    eye.position.set(side * 0.15, 0.05, 0.34);
-    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.018, 5, 5), glintMat);
-    glint.position.set(side * 0.14, 0.075, 0.388);
-    head.add(eye, glint);
-  }
-  // Pointed triangular ears with cream rim & dark inner ear
-  for (const side of [-1, 1]) {
-    const earOuter = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.28, 4), lightFurMat);
-    earOuter.position.set(side * 0.24, 0.34, 0.02);
-    earOuter.rotation.z = side * -0.25;
-    const earInner = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.19, 4), darkMat);
-    earInner.position.set(side * 0.24, 0.32, 0.07);
-    earInner.rotation.z = side * -0.25;
-    head.add(earOuter, earInner);
-  }
-  bodyPivot.add(head);
-
-  // 3. Striped fluffy low-poly tail (sways dynamically when running!)
-  const tailPivot = new THREE.Group();
-  tailPivot.position.set(0, -0.22, -0.34);
-  const tailRadii = [0.16, 0.19, 0.20, 0.18, 0.14, 0.09];
-  for (let i = 0; i < tailRadii.length; i++) {
-    const seg = new THREE.Mesh(
-      new THREE.CylinderGeometry(tailRadii[Math.min(i + 1, tailRadii.length - 1)], tailRadii[i], 0.21, 6),
-      i % 2 === 0 ? darkMat : lightFurMat
-    );
-    seg.rotation.x = Math.PI * 0.42;
-    seg.position.set(0, i * 0.055, -0.1 - i * 0.17);
-    seg.castShadow = true;
-    tailPivot.add(seg);
-  }
-  bodyPivot.add(tailPivot);
-
-  // 4. Articulated Arms (L/R) — pump when running; hold stolen gift forward when carrying!
-  const makeArm = (side) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.42, 0.3, 0.06);
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.08, 0.36, 5), furMat);
-    upper.position.y = -0.16;
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.068, 0.32, 5), furMat);
-    forearm.position.set(0, -0.4, 0.08);
-    forearm.rotation.x = -0.65;
-    const paw = new THREE.Mesh(new THREE.DodecahedronGeometry(0.09, 0), darkMat);
-    paw.position.set(0, -0.5, 0.2);
-    pivot.add(upper, forearm, paw);
-    return pivot;
-  };
-  const armL = makeArm(-1);
-  const armR = makeArm(1);
-  bodyPivot.add(armL, armR);
-
-  // 5. Articulated Legs (L/R) — full opposite-phase running stride!
-  const makeLeg = (side) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * 0.22, 0.56, 0);
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.085, 0.34, 5), furMat);
-    thigh.position.y = -0.15;
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.065, 0.3, 5), darkMat);
-    shin.position.set(0, -0.38, -0.05);
-    shin.rotation.x = 0.25;
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.28), darkMat);
-    foot.position.set(0, -0.52, 0.05);
-    pivot.add(thigh, shin, foot);
-    return pivot;
-  };
-  const legL = makeLeg(-1);
-  const legR = makeLeg(1);
-  g.add(legL, legR);
-
+  g.position.set(x, isBoardwalkStage ? BOARDWALK_DECK_Y : 0, z);
+  const model = createRaccoonModel();
+  g.add(model.mesh);
   villageGroup.add(g);
+
+  const runPhase = rng() * Math.PI * 2;
+  poseRaccoon(model, runPhase, false);
   const angle = rng() * Math.PI * 2;
   return {
     kind: 'raccoon',
     group: g,
-    bodyPivot,
-    head,
-    tailPivot,
-    armL,
-    armR,
-    legL,
-    legR,
+    model,
     x,
     z,
     vx: Math.cos(angle),
@@ -3353,7 +3586,7 @@ function createRaccoonEnemy(x, z, rng) {
     speed: 2.9,
     runSpeed: 4.55,
     dirTimer: 2.2 + rng() * 2.4,
-    runPhase: rng() * Math.PI * 2,
+    runPhase,
     carryingGift: null,
     hp: 2,
     hitFlash: 0,
@@ -3592,7 +3825,7 @@ function spawnSnowballPickup(x, y, z, rng, value = 1) {
 }
 
 function getStageConfig(stage, rng) {
-  const baseStage = ((stage - 1) % 20) + 1;
+  const baseStage = getBaseStage(stage);
   stage = baseStage;
   if (stage === 1) {
     return { bg: 'pine-forest', tod: 'day', weather: 'snowing', robots: 3, snowmen: 0, orbCount: 10 };
@@ -3789,6 +4022,18 @@ function getStageConfig(stage, rng) {
       layout: 'aquarium',
     };
   }
+  if (stage === 21 || stage === 22) {
+    const isNight = stage === 22;
+    return {
+      bg: 'pine-forest',
+      tod: isNight ? 'night' : 'dusk',
+      weather: isNight ? 'snowing' : 'clear',
+      robots: isNight ? 9 : 8,
+      snowmen: isNight ? 7 : 6,
+      orbCount: 20,
+      layout: 'tree-farm',
+    };
+  }
   if (stage === 20) {
     return {
       bg: 'ocean-island',
@@ -3827,7 +4072,7 @@ function setWeaponPowerup(slot) {
 }
 
 function throwSnowball() {
-  if (isGameOver || isCheatsOpen || snowballAmmo <= 0) return;
+  if (stageLoad || isGameOver || isCheatsOpen || snowballAmmo <= 0) return;
   // Rapid Fire costs 0.25 snowballs per shot (4 shots = 1 snowball); others cost 1
   const cost = activePowerups.rapidFire ? 0.25 : 1;
   snowballAmmo = Math.max(0, Math.round((snowballAmmo - cost) * 100) / 100);
@@ -3873,6 +4118,205 @@ function throwSnowball() {
   }
 }
 
+// The first use of an effect would freeze the game while its shader compiled, so one invisibly
+// small sample of each is drawn during stage loading instead. The samples' materials are kept
+// (never disposed), otherwise three.js would free the shaders between uses.
+const _warmupGroup = new THREE.Group();
+_warmupGroup.scale.setScalar(1e-5);
+const _warmupKeys = new Set();
+function addWarmupSample(key, makeObject) {
+  if (_warmupKeys.has(key)) return;
+  _warmupKeys.add(key);
+  const o = makeObject();
+  o.frustumCulled = false;
+  _warmupGroup.add(o);
+}
+
+function collectWarmupSamples() {
+  // Fading enemy debris: one sample per distinct kind of enemy material
+  for (const e of enemies) {
+    e.group.traverse((o) => {
+      if (!o.isMesh || o.isSkinnedMesh) return;
+      const m = o.material;
+      const key = `debris|${m.type}|${m.map ? m.map.colorSpace : ''}|${m.emissiveMap ? 1 : 0}|${m.side}|${m.flatShading}`;
+      addWarmupSample(key, () => {
+        const mat = m.clone();
+        mat.transparent = true;
+        return new THREE.Mesh(o.geometry.clone(), mat);
+      });
+    });
+  }
+  addWarmupSample('raccoon-fade', () => {
+    const { mesh } = createRaccoonModel();
+    mesh.material = createRaccoonFadeMaterial();
+    return mesh;
+  });
+  addWarmupSample('gem', () => new THREE.Mesh(_gemGeo, createGemMaterial(GEM_COLORS[0])));
+  addWarmupSample('heart', () => new THREE.Mesh(getHeartGeometry(), _redHeartMat));
+  addWarmupSample('heart-gold', () => new THREE.Mesh(getHeartGeometry(), _goldHeartMat));
+  addWarmupSample('portal', () => new THREE.Mesh(_gemGeo, createPortalSwirlMaterial()));
+  addWarmupSample('trail', () => new THREE.Mesh(_snowballGeo, new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })));
+  addWarmupSample('power-snowball', () => new THREE.Mesh(_snowballGeo, _powerSnowballMat));
+  addWarmupSample('snowball', () => new THREE.Mesh(_snowballGeo, _snowballPickupMat));
+  addWarmupSample('electron', () => new THREE.Mesh(_electronGeo, _electronMat));
+  addWarmupSample('orbit', () => new THREE.Mesh(_orbitRingGeo, _orbitRingMat));
+  for (const kind of POWERUP_KINDS) {
+    addWarmupSample(`card-${kind}`, () => new THREE.Mesh(_cardGeo, createPowerupCardMaterial(kind)));
+  }
+  // Spark burst shared by enemy explosions and gift boxes
+  addWarmupSample('sparks', () => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(3), 3));
+    return new THREE.Points(geo, createSparkMaterial());
+  });
+}
+
+// ---------- Stage Loading ----------
+// Everything that would otherwise hitch the first time it is seen (Christmas trees, shaders,
+// textures) is prepared here, spread over several frames so the loading bar keeps moving.
+const loaderEl = document.getElementById('vh-loader');
+const loaderFillEl = document.getElementById('vh-loader-fill');
+const loaderTitleEl = document.getElementById('vh-loader-title');
+const LOAD_BUDGET_MS = 14; // work per frame
+const LOAD_COMPILE_TIMEOUT_MS = 10000;
+
+function beginStageLoad() {
+  if (stageLoad && stageLoad.phase !== 'trees') scene.remove(_warmupGroup);
+  stageLoad = { phase: 'trees', trees: 0, materials: null, textures: null, started: 0, bannerStage: stageLoad ? stageLoad.bannerStage : 0 };
+  if (loaderTitleEl) loaderTitleEl.textContent = `Loading ${formatStage(stageNum)}`;
+  setLoadProgress(0);
+}
+
+function setLoadProgress(f) {
+  if (loaderFillEl) loaderFillEl.style.transform = `scaleX(${f.toFixed(3)})`;
+  if (loaderEl) {
+    loaderEl.setAttribute('aria-valuenow', String(Math.round(f * 100)));
+    // On the start menu, load quietly in the background
+    loaderEl.classList.toggle('hidden', !stageLoad || !overlayEl.classList.contains('hidden'));
+  }
+}
+
+function updateStageLoad() {
+  const load = stageLoad;
+  const t0 = performance.now();
+
+  if (load.phase === 'trees') {
+    const total = load.trees + pendingTrees.length;
+    while (pendingTrees.length > 0 && performance.now() - t0 < LOAD_BUDGET_MS) {
+      processTreeQueue();
+      load.trees++;
+    }
+    setLoadProgress(total > 0 ? 0.4 * (load.trees / total) : 0.4);
+    if (pendingTrees.length > 0) return;
+
+    // Queue every shader the stage can need; the browser compiles them in the background
+    collectWarmupSamples();
+    camera.position.copy(playerPos);
+    camera.rotation.set(pitch, yaw, 0);
+    camera.updateMatrixWorld();
+    camera.getWorldDirection(_warmupGroup.position).add(camera.position);
+    scene.add(_warmupGroup);
+    load.materials = [...renderer.compile(scene, camera)];
+    load.started = performance.now();
+    load.phase = 'shaders';
+    return;
+  }
+
+  if (load.phase === 'shaders') {
+    let ready = 0;
+    for (const m of load.materials) {
+      const program = renderer.properties.get(m).currentProgram;
+      if (!program || program.isReady()) ready++;
+    }
+    const total = load.materials.length;
+    setLoadProgress(0.4 + 0.4 * (total > 0 ? ready / total : 1));
+    if (ready < total && performance.now() - load.started < LOAD_COMPILE_TIMEOUT_MS) return;
+
+    const textures = new Set();
+    for (const m of load.materials) {
+      for (const tex of [m.map, m.emissiveMap]) if (tex && tex.image) textures.add(tex);
+    }
+    load.textures = [...textures];
+    load.textureTotal = load.textures.length;
+    load.phase = 'textures';
+    return;
+  }
+
+  if (load.phase === 'textures') {
+    while (load.textures.length > 0 && performance.now() - t0 < LOAD_BUDGET_MS) {
+      renderer.initTexture(load.textures.pop());
+    }
+    setLoadProgress(0.8 + 0.15 * (1 - load.textures.length / Math.max(1, load.textureTotal)));
+    if (load.textures.length === 0) load.phase = 'draw';
+    return;
+  }
+
+  updateWeatherShelter();
+
+  // Draw the whole stage once, including what is out of view or hidden by distance, so every
+  // buffer and pipeline exists before play starts.
+  const culled = [];
+  const hidden = [];
+  scene.traverse((o) => {
+    if (o.frustumCulled) {
+      o.frustumCulled = false;
+      culled.push(o);
+    }
+  });
+  for (const g of [...treeUpdaters.map((t) => t.group), ...fireplaceUpdaters.map((f) => f.fire.group)]) {
+    if (!g.visible) {
+      g.visible = true;
+      hidden.push(g);
+    }
+  }
+  renderer.shadowMap.needsUpdate = true;
+  renderer.render(scene, camera);
+  for (const o of culled) o.frustumCulled = true;
+  for (const g of hidden) g.visible = false;
+  scene.remove(_warmupGroup);
+  // Reading a pixel back makes the browser finish the work now rather than in the first live frame
+  const gl = renderer.getContext();
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  renderer.shadowMap.needsUpdate = true;
+
+  stageLoad = null;
+  setLoadProgress(1);
+  if (load.bannerStage) showStageBanner(load.bannerStage);
+}
+
+// A defeated raccoon stays in one piece: it bounces up, then fades out quickly
+const RACCOON_FADE_START = 0.4;
+const RACCOON_FADE_END = 1.0;
+function createRaccoonDefeat(enemy) {
+  const { model } = enemy;
+  const holder = new THREE.Group();
+  holder.position.copy(enemy.group.position);
+  holder.rotation.y = enemy.group.rotation.y;
+  model.mesh.material = createRaccoonFadeMaterial();
+  holder.add(model.mesh); // moves it out of the hidden enemy group
+  villageGroup.add(holder);
+  return { holder, model, floorY: holder.position.y, vy: 5.4 };
+}
+
+function updateRaccoonDefeat(rd, age, dt) {
+  rd.vy -= 15 * dt;
+  rd.holder.position.y += rd.vy * dt;
+  if (rd.holder.position.y < rd.floorY) {
+    rd.holder.position.y = rd.floorY;
+    rd.vy = Math.abs(rd.vy) * 0.4;
+  }
+  poseRaccoonDefeated(rd.model, Math.min(1, dt * 14));
+  const fade = THREE.MathUtils.clamp((RACCOON_FADE_END - age) / (RACCOON_FADE_END - RACCOON_FADE_START), 0, 1);
+  rd.model.mesh.material.opacity = fade;
+  rd.model.mesh.castShadow = fade > 0.5;
+  if (fade > 0) return true;
+  villageGroup.remove(rd.holder);
+  rd.model.mesh.material.dispose();
+  rd.model.mesh.skeleton.dispose();
+  return false;
+}
+
 function spawnEnemyExplosion(enemy) {
   const parts = [];
   const clonedMats = [];
@@ -3880,6 +4324,7 @@ function spawnEnemyExplosion(enemy) {
   const worldQuat = new THREE.Quaternion();
   const worldScale = new THREE.Vector3();
 
+  const raccoon = enemy.kind === 'raccoon' ? createRaccoonDefeat(enemy) : null;
   enemy.group.updateMatrixWorld(true);
   enemy.group.traverse((child) => {
     if (!child.isMesh || !child.geometry) return;
@@ -3946,22 +4391,14 @@ function spawnEnemyExplosion(enemy) {
   const sparkGeo = new THREE.BufferGeometry();
   sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
   sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkCol, 3));
-  const sparkMat = new THREE.PointsMaterial({
-    map: getOrbParticleTex(),
-    size: 0.28,
-    vertexColors: true,
-    transparent: true,
-    opacity: 1.0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-  });
+  const sparkMat = createSparkMaterial();
   const sparkPts = new THREE.Points(sparkGeo, sparkMat);
   sparkPts.frustumCulled = false;
   villageGroup.add(sparkPts);
 
   explosions.push({
     parts,
+    raccoon,
     clonedMats,
     sparkPts,
     sparkGeo,
@@ -3969,7 +4406,7 @@ function spawnEnemyExplosion(enemy) {
     sparkPos,
     sparkVel,
     age: 0,
-    duration: 5.0,
+    duration: raccoon ? 2.6 : 5.0,
   });
 
   // Randomly drop a single snowball, Triple Shot powerup card, or Power Shot powerup card
@@ -4076,6 +4513,46 @@ function pointInsideWalkable(px, pz, w, pad = 0) {
   return pointInsideSeg(px, pz, w, pad);
 }
 
+// Solid parts of the boardwalk: vertical capsules from (x1, z1) to (x2, z2) between heights y0 and
+// y1 (posts have both ends in the same place). `slim` rails keep a small clearance because the
+// walkable deck area already stops the player just short of them.
+let boardwalkWalls = [];
+const STAIR_STEP_UP = 0.9; // tallest rise the player can walk onto
+const GAZEBO_FLOOR_RISE = 0.18;
+
+function addBoardwalkWall(x1, z1, x2, z2, y0, y1, r, extra) {
+  boardwalkWalls.push({ x1, z1, x2, z2, y0, y1, r, ...extra });
+}
+
+function distToWall(px, pz, w) {
+  const vx = w.x2 - w.x1;
+  const vz = w.z2 - w.z1;
+  const lenSq = vx * vx + vz * vz;
+  const t = lenSq > 1e-6 ? THREE.MathUtils.clamp(((px - w.x1) * vx + (pz - w.z1) * vz) / lenSq, 0, 1) : 0;
+  return Math.hypot(px - w.x1 - vx * t, pz - w.z1 - vz * t);
+}
+
+// Would stepping from (px, pz) to (nx, nz) with feet at footY run into something solid?
+function hitsBoardwalkWall(px, pz, nx, nz, footY, radius) {
+  for (const w of boardwalkWalls) {
+    if (footY >= w.y1 || footY + 1.75 <= w.y0) continue;
+    if (w.stairBack && isOnStair(w.stairBack, px, pz)) continue;
+    const d = distToWall(nx, nz, w);
+    // Moving away is always allowed, so nobody can get stuck
+    if (d < w.r + (w.slim ? 0.1 : radius) && d < distToWall(px, pz, w)) return true;
+  }
+  return false;
+}
+
+function isOnStair(w, x, z) {
+  const vx = w.x2 - w.x1;
+  const vz = w.z2 - w.z1;
+  const len = Math.hypot(vx, vz);
+  const along = ((x - w.x1) * vx + (z - w.z1) * vz) / len;
+  const across = Math.abs((x - w.x1) * vz - (z - w.z1) * vx) / len;
+  return along >= 0 && along <= len && across <= w.halfW;
+}
+
 function getBoardwalkFloorY(wx, wz, currentFootY) {
   // Check stairs first for smooth ramp climbing
   for (const w of boardwalkWalkables) {
@@ -4090,7 +4567,8 @@ function getBoardwalkFloorY(wx, wz, currentFootY) {
     const cx = w.x1 + vx * ct;
     const cz = w.z1 + vz * ct;
     if (Math.hypot(wx - cx, wz - cz) <= w.halfW + 0.15) {
-      return w.y1 + (w.y2 - w.y1) * ct;
+      const rampY = w.y1 + (w.y2 - w.y1) * ct;
+      if (rampY <= currentFootY + STAIR_STEP_UP) return rampY; // otherwise the player is underneath
     }
   }
   // Check elevated platforms next when player is at or near their height
@@ -4099,6 +4577,9 @@ function getBoardwalkFloorY(wx, wz, currentFootY) {
     if (Math.abs(wx - w.x) <= w.halfW + 0.15 && Math.abs(wz - w.z) <= w.halfD + 0.15) {
       if (currentFootY >= w.y - 0.9) return w.y;
     }
+  }
+  for (const gz of boardwalkGazebos) {
+    if (Math.hypot(wx - gz.x, wz - gz.z) < gz.radius) return BOARDWALK_DECK_Y + GAZEBO_FLOOR_RISE;
   }
   return BOARDWALK_DECK_Y;
 }
@@ -4141,11 +4622,13 @@ function addSlopedRail(parent, x1, y1, z1, x2, y2, z2, mats) {
   parent.add(g);
 }
 
-function addRailSegment(parent, x1, z1, x2, z2, deckY, mats, addStartPost = true) {
+function addRailSegment(parent, x1, z1, x2, z2, deckY, mats, addStartPost = true, slim = false) {
   const dx = x2 - x1;
   const dz = z2 - z1;
   const len = Math.hypot(dx, dz);
   if (len < 0.15) return;
+  const { x: ox, y: oy, z: oz } = parent.position;
+  addBoardwalkWall(ox + x1, oz + z1, ox + x2, oz + z2, oy + deckY - 0.1, oy + deckY + 1.1, 0.05, { slim });
   const mx = (x1 + x2) * 0.5;
   const mz = (z1 + z2) * 0.5;
   const yawAng = Math.atan2(dx, dz);
@@ -4190,6 +4673,7 @@ function addTrailLamp(parent, x, deckY, z, mats) {
   bulb.position.set(0, 2.62, 0.26);
   g.add(bulb);
   parent.add(g);
+  addBoardwalkWall(x, z, x, z, deckY, deckY + 2.7, 0.07);
   registerLightFixture(x, deckY + 2.52, z + 0.26, '#ffd28a', 9.5, 16);
 }
 
@@ -4219,6 +4703,7 @@ function buildWoodGazebo(parent, x, deckY, z, radius, mats) {
     post.position.set(px, 0.16 + postH * 0.5, pz);
     post.castShadow = true;
     g.add(post);
+    addBoardwalkWall(x + px, z + pz, x + px, z + pz, deckY, deckY + postH, 0.11);
   }
   for (let i = 0; i < sides; i++) {
     if (i === 1 || i === 4) continue; // open walkways on two sides
@@ -4287,6 +4772,8 @@ function buildWoodStairwayToPlatform(parent, platX, platZ, platHalfW, platHalfD,
       pile.position.set(platX + sx * (platHalfW - 0.35), pH * 0.5, platZ + sz * (platHalfD - 0.35));
       pile.castShadow = true;
       parent.add(pile);
+      const { x: px, z: pz } = pile.position;
+      addBoardwalkWall(px, pz, px, pz, 0, pH, 0.16);
     }
   }
 
@@ -4362,6 +4849,18 @@ function buildWoodStairwayToPlatform(parent, platX, platZ, platHalfW, platHalfD,
   const stairWalk = { type: 'stair', x1: sx1, z1: sz1, x2: sx2, z2: sz2, halfW: stairHalfW, y1: baseY, y2: topY };
   const platWalk = { type: 'rect', x: platX, z: platZ, halfW: platHalfW, halfD: platHalfD, y: topY, elevated: true };
   boardwalkWalkables.push(stairWalk, platWalk);
+
+  // The stairs are solid from the sides (up to the handrail) and from behind
+  for (const side of [-1, 1]) {
+    addBoardwalkWall(
+      sx1 + side * stairPerpX, sz1 + side * stairPerpZ, sx2 + side * stairPerpX, sz2 + side * stairPerpZ,
+      baseY - 0.1, topY + 1.1, 0.06
+    );
+  }
+  addBoardwalkWall(
+    sx2 - stairPerpX, sz2 - stairPerpZ, sx2 + stairPerpX, sz2 + stairPerpZ,
+    baseY - 0.1, topY - 0.6, 0.06, { stairBack: stairWalk }
+  );
 
   // Railings around the elevated platform with exact stair opening (zero gaps!)
   const edges = [
@@ -4550,6 +5049,7 @@ function buildStage04Boardwalk(seed, rng, stageCfg) {
   stageGroundY = BOARDWALK_DECK_Y;
   boardwalkWalkables = [];
   boardwalkObstacles = [];
+  boardwalkWalls = [];
   boardwalkGazebos = [];
   boardwalkTreePos = { x: 0, z: 1.5 };
 
@@ -4699,7 +5199,7 @@ function buildStage04Boardwalk(seed, rng, stageCfg) {
           const bz1 = rz1 + (rz2 - rz1) * bt1;
           const bx2 = rx1 + (rx2 - rx1) * bt2;
           const bz2 = rz1 + (rz2 - rz1) * bt2;
-          addRailSegment(villageGroup, bx1, bz1, bx2, bz2, BOARDWALK_DECK_Y, mats, true);
+          addRailSegment(villageGroup, bx1, bz1, bx2, bz2, BOARDWALK_DECK_Y, mats, true, true);
 
           // Trail lamps strictly outside the outer rail edge (never in the path!)
           if (side === -1 && b > 0 && b < bays && b % 3 === 1) {
@@ -4793,6 +5293,7 @@ function buildStage04Boardwalk(seed, rng, stageCfg) {
             rz1 + (rz2 - rz1) * bt2,
             BOARDWALK_DECK_Y,
             mats,
+            true,
             true
           );
         }
@@ -4823,7 +5324,7 @@ function buildStage04Boardwalk(seed, rng, stageCfg) {
   );
   treePlinth.position.set(boardwalkTreePos.x, BOARDWALK_DECK_Y + 0.11, boardwalkTreePos.z);
   villageGroup.add(treePlinth);
-  boardwalkObstacles.push({ x: boardwalkTreePos.x, z: boardwalkTreePos.z, r: 2.3 });
+  boardwalkObstacles.push({ x: boardwalkTreePos.x, z: boardwalkTreePos.z, r: 2.7 });
   queueTree(
     villageGroup,
     boardwalkTreePos.x,
@@ -5836,6 +6337,222 @@ function createRealisticCityFacadeTex(style, isNight, seedOffset = 0) {
   return tex;
 }
 
+// ---------- City Parks ----------
+// The blocks behind the shops are small parks: North Park and South Park, each split in two by the
+// avenue. Every quarter has its own centerpiece on a shared layout of lawn, paths and trees.
+function addSolid(mesh, x, z, halfX, halfZ) {
+  villageGroup.add(mesh);
+  pushCustomCollider(x - halfX, x + halfX, z - halfZ, z + halfZ);
+}
+
+function addCylinder(parent, rTop, rBottom, h, sides, mat, x, y, z) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBottom, h, sides), mat);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
+function buildCityParks(rng, { lampPoleMat, lampGlowMat, stoneTrimMat, frameMetalMat }) {
+  const lawnMat = sharedMat({ color: '#5f8a55', roughness: 0.95 });
+  const pathMat = sharedMat({ color: '#b9a88d', roughness: 0.92 });
+  const hedgeMat = sharedMat({ color: '#2f5a37', roughness: 0.95, flatShading: true });
+  const snowMat = sharedMat({ color: '#e8f0fa', roughness: 0.9 });
+  const woodMat = sharedMat({ color: '#8a5a33', roughness: 0.85 });
+  const barkMat = sharedMat({ color: '#4a3b2c', roughness: 0.92 });
+  const pineMat = sharedMat({ color: '#24533a', roughness: 0.9, flatShading: true });
+  const leafMats = ['#3f6b3f', '#54793f', '#8a6a34'].map((color) => sharedMat({ color, roughness: 0.9, flatShading: true }));
+  const rockMat = sharedMat({ color: '#7c8591', roughness: 0.92, flatShading: true });
+  const iceMat = sharedMat({ color: '#a9d8ee', roughness: 0.12, metalness: 0.25 });
+  const redMat = sharedMat({ color: '#c0392b', roughness: 0.5 });
+  const blueMat = sharedMat({ color: '#2f6fb3', roughness: 0.5 });
+  const yellowMat = sharedMat({ color: '#e5b532', roughness: 0.5 });
+
+  const lamp = (x, z) => {
+    addCylinder(villageGroup, 0.06, 0.09, 3.2, 8, lampPoleMat, x, 1.7, z);
+    const globe = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), lampGlowMat);
+    globe.position.set(x, 3.42, z);
+    villageGroup.add(globe);
+    pushCustomCollider(x - 0.12, x + 0.12, z - 0.12, z + 0.12);
+    registerLightFixture(x, 3.3, z, '#ffd98a', 11, 16);
+  };
+  // `facing` is the direction the seat looks along z
+  const bench = (x, z, facing) => {
+    villageGroup.add(makeBox(2.0, 0.08, 0.5, woodMat, x, 0.6, z, true));
+    villageGroup.add(makeBox(2.0, 0.42, 0.07, woodMat, x, 0.95, z - facing * 0.25, true));
+    for (const s of [-1, 1]) villageGroup.add(makeBox(0.08, 0.5, 0.46, frameMetalMat, x + s * 0.8, 0.32, z));
+    pushCustomCollider(x - 1.0, x + 1.0, z - 0.3, z + 0.3);
+  };
+  const pine = (x, z, s) => {
+    addCylinder(villageGroup, 0.14 * s, 0.2 * s, 1.0 * s, 7, barkMat, x, 0.6 * s, z);
+    [[1.5, 2.0, 1.9], [1.15, 1.8, 3.0], [0.75, 1.5, 4.0]].forEach(([r, h, y]) => {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(r * s, h * s, 8), pineMat);
+      cone.position.set(x, y * s, z);
+      cone.castShadow = true;
+      villageGroup.add(cone);
+    });
+    pushCustomCollider(x - 0.55 * s, x + 0.55 * s, z - 0.55 * s, z + 0.55 * s);
+  };
+  const oak = (x, z, s) => {
+    addCylinder(villageGroup, 0.16 * s, 0.26 * s, 2.6 * s, 7, barkMat, x, 1.4 * s, z);
+    [[0, 3.6, 0, 1.45], [0.85, 3.2, 0.3, 1.0], [-0.75, 3.3, -0.35, 1.05], [0.1, 4.5, -0.1, 0.95]].forEach(([dx, y, dz, r], i) => {
+      const blob = new THREE.Mesh(new THREE.IcosahedronGeometry(r * s, 1), leafMats[(i + Math.round(Math.abs(x))) % 3]);
+      blob.position.set(x + dx * s, y * s, z + dz * s);
+      blob.castShadow = true;
+      villageGroup.add(blob);
+    });
+    pushCustomCollider(x - 0.3 * s, x + 0.3 * s, z - 0.3 * s, z + 0.3 * s);
+  };
+  const hedge = (x, z, w, d) => {
+    addSolid(makeBox(w, 0.95, d, hedgeMat, x, 0.62, z, true), x, z, w / 2, d / 2);
+    villageGroup.add(makeBox(w - 0.1, 0.06, d - 0.1, snowMat, x, 1.12, z));
+  };
+
+  const centerpieces = {
+    pond(x, z) {
+      addCylinder(villageGroup, 4.3, 4.3, 0.1, 28, iceMat, x, 0.17, z);
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * Math.PI * 2;
+        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42 + rng() * 0.25, 0), rockMat);
+        rock.position.set(x + Math.cos(a) * 4.4, 0.24, z + Math.sin(a) * 4.4);
+        rock.rotation.set(rng() * 3, rng() * 3, 0);
+        // Leave two gaps so the ice can be walked on
+        if (i % 9 < 2) continue;
+        addSolid(rock, rock.position.x, rock.position.z, 0.4, 0.4);
+      }
+    },
+    bandstand(x, z) {
+      addCylinder(villageGroup, 3.6, 3.8, 0.12, 8, stoneTrimMat, x, 0.2, z);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+        const px = x + Math.cos(a) * 3.2;
+        const pz = z + Math.sin(a) * 3.2;
+        addCylinder(villageGroup, 0.1, 0.12, 3.0, 8, snowMat, px, 1.7, pz);
+        pushCustomCollider(px - 0.14, px + 0.14, pz - 0.14, pz + 0.14);
+      }
+      addCylinder(villageGroup, 3.7, 3.7, 0.24, 8, redMat, x, 3.3, z);
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.1, 1.7, 8), sharedMat({ color: '#2f5d50', roughness: 0.7, flatShading: true }));
+      roof.position.set(x, 4.26, z);
+      roof.castShadow = true;
+      villageGroup.add(roof);
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), lampGlowMat);
+      lantern.position.set(x, 2.95, z);
+      villageGroup.add(lantern);
+      registerLightFixture(x, 2.8, z, '#ffd98a', 12, 15);
+    },
+    fountain(x, z) {
+      addCylinder(villageGroup, 3.0, 3.2, 0.7, 20, stoneTrimMat, x, 0.45, z);
+      addCylinder(villageGroup, 2.65, 2.65, 0.06, 20, iceMat, x, 0.81, z);
+      addCylinder(villageGroup, 0.3, 0.5, 1.7, 10, stoneTrimMat, x, 1.55, z);
+      addCylinder(villageGroup, 1.4, 0.55, 0.4, 16, stoneTrimMat, x, 2.35, z);
+      addCylinder(villageGroup, 1.25, 1.25, 0.05, 16, iceMat, x, 2.56, z);
+      addCylinder(villageGroup, 0.14, 0.22, 0.8, 8, stoneTrimMat, x, 2.95, z);
+      addCylinder(villageGroup, 0.6, 0.2, 0.25, 12, stoneTrimMat, x, 3.4, z);
+      // Icicles where the water used to spill over
+      for (let i = 0; i < 14; i++) {
+        const a = (i / 14) * Math.PI * 2;
+        const h = 0.4 + rng() * 0.5;
+        const icicle = new THREE.Mesh(new THREE.ConeGeometry(0.07, h, 5), iceMat);
+        icicle.rotation.x = Math.PI;
+        icicle.position.set(x + Math.cos(a) * 1.36, 2.46 - h / 2, z + Math.sin(a) * 1.36);
+        villageGroup.add(icicle);
+      }
+      pushCustomCollider(x - 3.0, x + 3.0, z - 1.6, z + 1.6);
+      pushCustomCollider(x - 1.6, x + 1.6, z - 3.0, z + 3.0);
+      pushCustomCollider(x - 2.35, x + 2.35, z - 2.35, z + 2.35);
+    },
+    playground(x, z) {
+      addCylinder(villageGroup, 5.2, 5.2, 0.05, 24, sharedMat({ color: '#9b7a52', roughness: 0.95 }), x, 0.185, z);
+      // Swing set
+      const sz = z - 2.4;
+      for (const s of [-1, 1]) {
+        for (const lean of [-1, 1]) {
+          const leg = addCylinder(villageGroup, 0.06, 0.06, 2.75, 6, redMat, x + s * 2.0, 1.5, sz + lean * 0.42);
+          leg.rotation.x = -lean * 0.31;
+        }
+      }
+      const bar = addCylinder(villageGroup, 0.06, 0.06, 4.1, 6, redMat, x, 2.8, sz);
+      bar.rotation.z = Math.PI / 2;
+      for (const s of [-0.9, 0.9]) {
+        for (const c of [-0.24, 0.24]) villageGroup.add(makeBox(0.025, 2.1, 0.025, frameMetalMat, x + s + c, 1.75, sz));
+        villageGroup.add(makeBox(0.6, 0.06, 0.26, blueMat, x + s, 0.7, sz));
+      }
+      pushCustomCollider(x - 2.15, x + 2.15, sz - 0.75, sz + 0.75);
+      // Climbing tower with a slide
+      const tx = x + 1.6;
+      const tz = z + 2.1;
+      for (const a of [-0.65, 0.65]) for (const b of [-0.65, 0.65]) villageGroup.add(makeBox(0.12, 2.7, 0.12, blueMat, tx + a, 1.5, tz + b, true));
+      villageGroup.add(makeBox(1.5, 0.1, 1.5, yellowMat, tx, 1.55, tz, true));
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(1.25, 0.9, 4), redMat);
+      cap.rotation.y = Math.PI / 4;
+      cap.position.set(tx, 3.3, tz);
+      villageGroup.add(cap);
+      const slide = makeBox(2.7, 0.08, 0.8, yellowMat, tx - 1.9, 0.92, tz, true);
+      slide.rotation.z = 0.52;
+      villageGroup.add(slide);
+      pushCustomCollider(tx - 3.1, tx + 0.75, tz - 0.75, tz + 0.75);
+    },
+  };
+
+  const quarters = [
+    { sx: -1, sz: -1, name: 'City • North Park Pond', feature: 'pond' },
+    { sx: 1, sz: -1, name: 'City • North Park Bandstand', feature: 'bandstand' },
+    { sx: -1, sz: 1, name: 'City • South Park Fountain', feature: 'fountain' },
+    { sx: 1, sz: 1, name: 'City • South Park Playground', feature: 'playground' },
+  ];
+  // Positions below are for the south-east quarter and mirrored into the others
+  for (const { sx, sz, name, feature } of quarters) {
+    const X = (x) => sx * x;
+    const Z = (z) => sz * z;
+    villageGroup.add(makeBox(31.6, 0.05, 17.6, lawnMat, X(26.4), 0.155, Z(32.4), false, true));
+    // Path from the avenue around the centerpiece to the far end
+    villageGroup.add(makeBox(29.4, 0.03, 2.6, pathMat, X(24.3), 0.19, Z(32), false, true));
+    addCylinder(villageGroup, 6.4, 6.4, 0.03, 32, pathMat, X(25), 0.186, Z(32));
+    centerpieces[feature](X(25), Z(32));
+
+    // Iron fence and stone gateposts along the avenue
+    for (const [z0, z1] of [[24.0, 29.6], [34.4, 41.0]]) {
+      const len = z1 - z0;
+      const mid = (z0 + z1) / 2;
+      for (const y of [0.45, 1.15]) villageGroup.add(makeBox(0.06, 0.06, len, frameMetalMat, X(10.9), y, Z(mid)));
+      for (let z = z0 + 0.3; z < z1; z += 0.42) villageGroup.add(makeBox(0.04, 1.15, 0.04, frameMetalMat, X(10.9), 0.75, Z(z)));
+      pushCustomCollider(X(10.9) - 0.1, X(10.9) + 0.1, Z(mid) - len / 2, Z(mid) + len / 2);
+    }
+    for (const z of [29.6, 34.4]) {
+      addSolid(makeBox(0.7, 2.6, 0.7, stoneTrimMat, X(10.9), 1.42, Z(z), true), X(10.9), Z(z), 0.35, 0.35);
+      villageGroup.add(makeBox(0.9, 0.18, 0.9, stoneTrimMat, X(10.9), 2.8, Z(z)));
+    }
+    const sign = new THREE.Mesh(
+      new THREE.BoxGeometry(4.3, 0.85, 0.12),
+      new THREE.MeshBasicMaterial({ map: createSignTexture(sz < 0 ? 'North Park' : 'South Park', '#14432a', '#fef9c3', '#d4af37') })
+    );
+    sign.position.set(X(10.9), 3.35, Z(32));
+    sign.rotation.y = Math.PI / 2;
+    villageGroup.add(sign);
+
+    // Hedges in front of the shop backs and the outer buildings
+    hedge(X(17.5), Z(23.9), 10.0, 0.8);
+    hedge(X(33.5), Z(23.9), 11.0, 0.8);
+    hedge(X(26.0), Z(40.7), 27.0, 0.8);
+    hedge(X(41.7), Z(28.0), 0.8, 6.6);
+    hedge(X(41.7), Z(36.8), 0.8, 6.6);
+
+    [[14.0, 26.4, 1.0], [31.8, 38.2, 1.15], [38.8, 26.6, 1.05], [19.6, 38.6, 0.9]].forEach(([x, z, s]) => pine(X(x), Z(z), s));
+    [[14.2, 38.0, 1.0], [32.6, 26.4, 0.95], [38.4, 38.6, 0.9]].forEach(([x, z, s]) => oak(X(x), Z(z), s));
+    bench(X(18.3), Z(27.2), sz);
+    bench(X(26.4), Z(39.6), -sz);
+    bench(X(35.2), Z(34.3), -sz);
+    lamp(X(17.0), Z(34.2));
+    lamp(X(33.0), Z(29.8));
+    // Litter bin
+    addCylinder(villageGroup, 0.26, 0.22, 0.75, 10, frameMetalMat, X(20.0), 0.55, Z(27.2));
+    pushCustomCollider(X(20.0) - 0.26, X(20.0) + 0.26, Z(27.2) - 0.26, Z(27.2) + 0.26);
+
+    customRegions.push({ name, x1: sx > 0 ? 10.6 : -42.5, z1: sz > 0 ? 23.2 : -41.5, x2: sx > 0 ? 42.5 : -10.6, z2: sz > 0 ? 41.5 : -23.2, color: '#2f6b3a' });
+  }
+}
+
 function buildStage08City(seed, rng, stageCfg) {
   isCityStage = true;
   stageGroundY = 0.08;
@@ -5924,7 +6641,7 @@ function buildStage08City(seed, rng, stageCfg) {
     villageGroup.add(makeBox(w + 0.7, 0.55, d + 0.7, trimMat, x, totalH + 0.22, z));
 
     // 2. Built-in ground-floor shop interior (open doorway facing the avenue!)
-    villageGroup.add(makeBox(w, 0.16, d, floorMat, x, 0.08, z, false, true));
+    villageGroup.add(makeBox(w - 0.2, 0.18, d - 0.2, floorMat, x, 0.09, z, false, true));
     villageGroup.add(makeBox(w - 0.1, 0.2, d - 0.1, ceilMat, x, shopH - 0.1, z));
 
     // Solid side walls (brick facing alleys) & back wall
@@ -5936,7 +6653,11 @@ function buildStage08City(seed, rng, stageCfg) {
 
     const backZ = face === 'south' ? z - hd + 0.14 : z + hd - 0.14;
     const frontZ = face === 'south' ? z + hd - 0.14 : z - hd + 0.14;
-    villageGroup.add(makeBox(w, shopH, 0.28, wallIntMat, x, shopH * 0.5, backZ));
+    // The back wall fits between the side walls so their edges never share a plane
+    const inward = face === 'south' ? 1 : -1;
+    const innerW = w - 0.56;
+    villageGroup.add(makeBox(innerW, shopH, 0.24, sideMat, x, shopH * 0.5, backZ));
+    villageGroup.add(makeBox(innerW, shopH, 0.04, wallIntMat, x, shopH * 0.5, backZ + inward * 0.15));
     pushCustomCollider(x - hw, x + hw, backZ - 0.14, backZ + 0.14);
 
     // Realistic framed ground-floor storefront with pilasters, display windows & wide 3.6m doorway
@@ -5945,11 +6666,11 @@ function buildStage08City(seed, rng, stageCfg) {
     for (const side of [-1, 1]) {
       const sx = x + side * (hw - sideW * 0.5);
       // Lower stone/brick bulkhead under display window
-      villageGroup.add(makeBox(sideW, 0.9, 0.28, sideMat, sx, 0.45, frontZ));
+      villageGroup.add(makeBox(sideW - 0.06, 0.9, 0.22, sideMat, sx, 0.45, frontZ));
       // Upper header above display window
-      villageGroup.add(makeBox(sideW, 0.9, 0.28, sideMat, sx, shopH - 0.45, frontZ));
+      villageGroup.add(makeBox(sideW - 0.06, 0.9, 0.22, sideMat, sx, shopH - 0.45, frontZ));
       // Corner pilaster column (classic NYC look!)
-      villageGroup.add(makeBox(0.55, shopH, 0.42, trimMat, x + side * (hw - 0.28), shopH * 0.5, frontZ));
+      villageGroup.add(makeBox(0.58, shopH, 0.42, trimMat, x + side * (hw - 0.23), shopH * 0.5, frontZ));
       // Recessed display window glass with dark metal border & mullion
       const winW = Math.max(0.8, sideW - 0.72);
       const winH = shopH - 1.8;
@@ -5959,7 +6680,7 @@ function buildStage08City(seed, rng, stageCfg) {
       villageGroup.add(makeBox(winW + 0.14, 0.12, 0.16, frameMetalMat, winX, shopH - 0.92, frontZ));
       villageGroup.add(makeBox(0.1, winH, 0.16, frameMetalMat, winX, 0.9 + winH * 0.5, frontZ));
     }
-    villageGroup.add(makeBox(doorW + 0.2, 1.0, 0.28, sideMat, x, shopH - 0.5, frontZ));
+    villageGroup.add(makeBox(doorW + 0.2, 1.0, 0.25, sideMat, x, shopH - 0.5, frontZ));
     pushCustomCollider(x - hw, x - hw + sideW, frontZ - 0.14, frontZ + 0.14);
     pushCustomCollider(x + hw - sideW, x + hw, frontZ - 0.14, frontZ + 0.14);
 
@@ -5995,9 +6716,9 @@ function buildStage08City(seed, rng, stageCfg) {
     const rightWallX = ax + alleyW * 0.5 - 0.04;
 
     // Solid weathered brick wall blocking the rear end of every back alley!
-    const backWallZ = backEnd === 'north' ? minZ + 0.22 : maxZ - 0.22;
-    villageGroup.add(makeBox(alleyW + 0.4, 4.8, 0.44, alleyBrickMat, ax, 2.4, backWallZ));
-    villageGroup.add(makeBox(alleyW + 0.55, 0.24, 0.58, stoneTrimMat, ax, 4.85, backWallZ));
+    const backWallZ = backEnd === 'north' ? minZ + 0.3 : maxZ - 0.3;
+    villageGroup.add(makeBox(alleyW, 4.8, 0.44, alleyBrickMat, ax, 2.4, backWallZ));
+    villageGroup.add(makeBox(alleyW, 0.24, 0.58, stoneTrimMat, ax, 4.85, backWallZ));
     pushCustomCollider(ax - alleyW * 0.5 - 0.2, ax + alleyW * 0.5 + 0.2, backWallZ - 0.25, backWallZ + 0.25);
 
     // Metal side service doors on both alley walls
@@ -6089,13 +6810,15 @@ function buildStage08City(seed, rng, stageCfg) {
     pushCustomCollider(x - w * 0.5, x + w * 0.5, z - d * 0.5, z + d * 0.5);
   };
   for (let px = -46; px <= 46; px += 11.5) {
-    addPerimBlock(px, -45.5, 11.6, 8, 22 + rng() * 20);
-    addPerimBlock(px, 45.5, 11.6, 8, 22 + rng() * 20);
+    addPerimBlock(px, -45.5, 11.5, 8, 22 + rng() * 20);
+    addPerimBlock(px, 45.5, 11.5, 8, 22 + rng() * 20);
   }
   for (let pz = -36; pz <= 36; pz += 12) {
-    addPerimBlock(-46.5, pz, 8, 12.1, 22 + rng() * 20);
-    addPerimBlock(46.5, pz, 8, 12.1, 22 + rng() * 20);
+    addPerimBlock(-46.5, pz, 8, 12, 22 + rng() * 20);
+    addPerimBlock(46.5, pz, 8, 12, 22 + rng() * 20);
   }
+
+  buildCityParks(rng, { lampPoleMat, lampGlowMat, stoneTrimMat, frameMetalMat });
 
   // Small Sidewalk Street Trees in Square Metal Grates (just like the reference photo!)
   const grateMat = sharedMat({ color: '#334155', metalness: 0.65, roughness: 0.45 });
@@ -6147,8 +6870,10 @@ function buildStage08City(seed, rng, stageCfg) {
   const extraOrbs = [
     [-25.25, 1.35, -17.5], [25.25, 1.35, -17.5],
     [-25.25, 1.35, 17.5], [25.25, 1.35, 17.5],
-    [0, 1.35, -22], [0, 1.35, 22], [-24, 1.35, 0], [24, 1.35, 0],
-    [0, 1.35, -34], [0, 1.35, 34],
+    [-24, 1.35, 0], [24, 1.35, 0],
+    // One in each corner of the city parks
+    [-37.5, 1.35, -35.5], [37.5, 1.35, -35.5], [-37.5, 1.35, 35.5], [37.5, 1.35, 35.5],
+    [0, 1.35, -22], [0, 1.35, 22],
   ];
   for (const [ox, oy, oz] of extraOrbs) {
     if (orbs.length >= stageCfg.orbCount) break;
@@ -6235,6 +6960,7 @@ function buildStage10ForestHuts(seed, rng, stageCfg) {
   villageGroup.add(flame1, flame2);
   pushCustomCollider(-1.2, 1.2, -1.2, 1.2);
   campfireUpdater = {
+    dynamicRoots: [flame1, flame2],
     update(elapsed) {
       const f = 1 + Math.sin(elapsed * 14) * 0.14;
       flame1.scale.set(1, f, 1);
@@ -7756,6 +8482,13 @@ function buildStage20Aquarium(seed, rng, stageCfg) {
 
   // Updater for swimming sea creatures (strictly OUTSIDE the glass tunnel!), color-changing jellyfish cylinder, kelp & bubbles
   aquariumUpdater = {
+    dynamicRoots: [
+      ...cylJellies.map((c) => c.group),
+      ...swimmers.map((w) => w.obj.group),
+      ...kelpStalks.map((k) => k.group),
+      ...jellyfish.map((j) => j.mesh),
+      ...bubbles.map((b) => b.mesh),
+    ],
     update(elapsed, dt) {
       // Smoothly cycle jellyfish cylinder light color through ocean hues
       const hue = (elapsed * 0.08) % 1;
@@ -8561,13 +9294,642 @@ function buildStage16ModernNeighborhood(seed, rng, stageCfg) {
   pitch = 0.03;
 }
 
+// ---------- Stages 21 & 22: Christmas Tree Farm ----------
+const FARM_HALF_X = 46;
+const FARM_HALF_Z = 38;
+
+// One low-poly farm tree (trunk plus drooping tiers) with its colors baked into the vertices.
+// `snow` lightens the outer edge of each tier.
+function createFarmTreeGeometry(tiers, radius, height, snow) {
+  const rng = createRNG(tiers * 971 + Math.round(radius * 100));
+  const parts = [];
+  const paint = (geo, colorAt) => {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    g.deleteAttribute('uv');
+    g.computeVertexNormals();
+    const pos = g.attributes.position;
+    const col = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) colorAt(pos.getX(i), pos.getY(i), pos.getZ(i)).toArray(col, i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    parts.push(g);
+  };
+  const bark = new THREE.Color('#4d3524');
+  paint(new THREE.CylinderGeometry(0.09, 0.12, height * 0.2, 6).translate(0, height * 0.1, 0), () => bark);
+
+  const inner = new THREE.Color('#1d4a31');
+  const outer = new THREE.Color(snow ? '#dfeaf4' : '#3f7d4d');
+  const sides = 11;
+  const bottom = height * 0.13;
+  for (let t = 0; t < tiers; t++) {
+    const f = t / tiers;
+    const r = radius * (1 - f * 0.82);
+    const h = ((height - bottom) / tiers) * 1.75;
+    const y = bottom + (height - bottom) * f;
+    const cone = new THREE.ConeGeometry(r, h, sides, 1, true).translate(0, y + h / 2, 0);
+    const pos = cone.attributes.position;
+    // Every other branch tip droops, which breaks up the cone outline
+    const wobble = Array.from({ length: sides }, (_, i) => (i % 2 ? 0.8 : 1.04) + rng() * 0.08);
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getY(i) > y + h * 0.5) continue;
+      const k = Math.round(((Math.atan2(pos.getX(i), pos.getZ(i)) + Math.PI * 2) / (Math.PI * 2)) * sides) % sides;
+      pos.setX(i, pos.getX(i) * wobble[k]);
+      pos.setZ(i, pos.getZ(i) * wobble[k]);
+      pos.setY(i, y - (k % 2 ? 0 : h * 0.12));
+    }
+    const c = new THREE.Color();
+    // Snow only settles near the branch tips, and only on every other branch
+    paint(cone, (x, py, z) => {
+      const k = Math.min(1, Math.hypot(x, z) / r);
+      return c.copy(inner).lerp(outer, snow ? (k > 0.95 ? 0.75 : k * 0.12) : k);
+    });
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+let _tentTexCache = new Map();
+function getTentTexture(color) {
+  if (_tentTexCache.has(color)) return _tentTexCache.get(color);
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#f6efe2';
+  ctx.fillRect(0, 0, 64, 64);
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 32, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.userData.shared = true;
+  _tentTexCache.set(color, tex);
+  return tex;
+}
+
+// three.js shares one shadow material between all objects, and a textured object in that mix can
+// trigger a shader compile mid-game. Tents get their own, so it is always built while loading.
+const _tentShadowMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+_tentShadowMat.userData.shared = true;
+
+const TENT_EAVE = 3.0;
+const TENT_RISE = 2.7;
+// Height of a two-pole marquee roof, in tent-local coordinates
+function tentRoofY(x, z, w, d) {
+  const edge = Math.min(1, Math.min((w / 2 - Math.abs(x)) / (w / 4), (d / 2 - Math.abs(z)) / (d / 2)));
+  const ridgeDip = Math.abs(x) < w / 4 ? 1 - 0.28 * Math.pow(1 - Math.abs(x) / (w / 4), 1.5) : 1;
+  return TENT_EAVE + TENT_RISE * ridgeDip * Math.pow(Math.max(0, edge), 1.35);
+}
+
+// Canvas roof with a scalloped edge
+function createTentRoofGeometry(w, d) {
+  const nx = Math.round(w / 0.75);
+  const nz = Math.round(d / 0.75);
+  const pos = [];
+  const uv = [];
+  const idx = [];
+  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+    const x = (i / nx - 0.5) * w;
+    const z = (j / nz - 0.5) * d;
+    pos.push(x, tentRoofY(x, z, w, d), z);
+    uv.push(x / 1.5, z / 1.5);
+  }
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const a = j * (nx + 1) + i;
+    idx.push(a, a + nx + 1, a + 1, a + 1, a + nx + 1, a + nx + 2);
+  }
+  const edges = [[-1, -1, 1, -1], [1, -1, 1, 1], [1, 1, -1, 1], [-1, 1, -1, -1]];
+  for (const [ax, az, bx, bz] of edges) {
+    const len = ax === bx ? d : w;
+    const n = Math.round(len / 0.375);
+    const start = pos.length / 3;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const x = ((ax + (bx - ax) * t) * w) / 2;
+      const z = ((az + (bz - az) * t) * d) / 2;
+      const u = (t * len) / 1.5;
+      pos.push(x, TENT_EAVE, z, x, TENT_EAVE - (i % 2 ? 0.46 : 0.26), z);
+      uv.push(u, 0, u, 0.3);
+      if (i < n) {
+        const a = start + i * 2;
+        idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildStage21TreeFarm(seed, rng, stageCfg) {
+  isTreeFarmStage = true;
+  stageGroundY = 0.08;
+  const isNight = stageCfg.tod === 'night';
+
+  const dirtMat = sharedMat({ color: isNight ? '#a59681' : '#b39c7c', roughness: 0.96 });
+  const strawMat = sharedMat({ color: '#d9b65f', roughness: 0.95 });
+  const baleBandMat = sharedMat({ color: '#a8792f', roughness: 0.9 });
+  const woodMat = sharedMat({ color: '#8a5a33', roughness: 0.86 });
+  const darkWoodMat = sharedMat({ color: '#54351f', roughness: 0.9 });
+  const whiteMat = sharedMat({ color: '#f3efe6', roughness: 0.7 });
+  const redMat = sharedMat({ color: '#b3261e', roughness: 0.55 });
+  const goldMat = sharedMat({ color: '#d8a72e', roughness: 0.35, metalness: 0.6 });
+  const metalMat = sharedMat({ color: '#3b434d', roughness: 0.4, metalness: 0.65 });
+  const blackMat = sharedMat({ color: '#16181c', roughness: 0.75 });
+  const glowMat = sharedMat({ color: '#fff1c4', emissive: '#ffcf66', emissiveIntensity: 1.8 });
+  const canvasMats = {};
+  const tentMat = (color) => {
+    if (!canvasMats[color]) {
+      const map = getTentTexture(color);
+      // A little self-illumination, as if the lights inside shine through the canvas
+      canvasMats[color] = new THREE.MeshStandardMaterial({
+        map, emissive: '#ffffff', emissiveMap: map, emissiveIntensity: isNight ? 0.1 : 0.14, roughness: 0.85, side: THREE.DoubleSide,
+      });
+    }
+    return canvasMats[color];
+  };
+  const add = (...m) => villageGroup.add(...m);
+  const solid = (x, z, hx, hz) => pushCustomCollider(x - hx, x + hx, z - hz, z + hz);
+
+  // ---- Lanes ----
+  add(makeBox(8.4, 0.05, 72, dirtMat, 0, 0.03, 0, false, true));
+  add(makeBox(88, 0.05, 15.6, dirtMat, 0, 0.026, 1.2, false, true));
+
+  // ---- Overhead string lights ----
+  const wirePts = [];
+  const bulbs = [];
+  const BULB_COLORS = ['#ffd27a', '#ffd27a', '#ff6b5e', '#ffd27a', '#6fe39a', '#ffd27a', '#6fb7ff'];
+  const string = (ax, ay, az, bx, by, bz, sag = 0.7, spacing = 0.85) => {
+    const n = Math.max(4, Math.round(Math.hypot(bx - ax, bz - az) / spacing));
+    let prev = null;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const p = [ax + (bx - ax) * t, ay + (by - ay) * t - Math.sin(Math.PI * t) * sag, az + (bz - az) * t];
+      if (prev) wirePts.push(...prev, ...p);
+      if (i > 0 && i < n) bulbs.push(p);
+      prev = p;
+    }
+  };
+  const POLE_H = 5.2;
+  const pole = (x, z) => {
+    addCylinder(villageGroup, 0.07, 0.1, POLE_H, 7, darkWoodMat, x, POLE_H / 2, z);
+    solid(x, z, 0.14, 0.14);
+  };
+  // Zigzag along the north-south aisle
+  const aisleZ = [];
+  for (let z = -34; z <= 34; z += 6.8) aisleZ.push(z);
+  aisleZ.forEach((z, i) => {
+    for (const s of [-1, 1]) {
+      pole(s * 4.6, z);
+      if (i > 0) string(s * 4.6, POLE_H, aisleZ[i - 1], s * 4.6, POLE_H, z, 0.55);
+    }
+    string(-4.6, POLE_H, z, 4.6, POLE_H, z, 0.8);
+    if (i > 0) string(i % 2 ? -4.6 : 4.6, POLE_H, aisleZ[i - 1], i % 2 ? 4.6 : -4.6, POLE_H, z, 0.8);
+    if (i % 2 === 0) registerLightFixture(0, 4.3, z, '#ffd9a0', 17, 19);
+  });
+  // ...and across the wide east-west lane
+  for (const s of [-1, 1]) {
+    const xs = [12.5, 20.5, 28.5, 36.5];
+    xs.forEach((x, i) => {
+      pole(s * x, -6.0);
+      pole(s * x, 8.4);
+      string(s * x, POLE_H, -6.0, s * x, POLE_H, 8.4, 1.0);
+      const from = i === 0 ? 4.6 : xs[i - 1];
+      string(s * from, POLE_H, i === 0 ? -6.8 : -6.0, s * x, POLE_H, 8.4, 1.0);
+      string(s * from, POLE_H, i === 0 ? 6.8 : 8.4, s * x, POLE_H, -6.0, 1.0);
+      if (i % 2 === 0) registerLightFixture(s * x, 4.1, 1.2, '#ffd9a0', 17, 19);
+    });
+  }
+  // ...and out over the tree rows
+  for (const z of [-34, -20.4, 13.6, 27.2]) {
+    for (const s of [-1, 1]) {
+      pole(s * 14.9, z);
+      string(s * 4.6, POLE_H, z, s * 14.9, POLE_H, z, 0.8);
+    }
+  }
+  for (const s of [-1, 1]) for (const [z0, z1] of [[-34, -20.4], [13.6, 27.2]]) string(s * 14.9, POLE_H, z0, s * 14.9, POLE_H, z1, 0.9);
+
+  // ---- Tents ----
+  const tents = [
+    { name: 'Farm • Fresh-Cut Tree Tent', sign: 'Fresh-Cut Trees', x: -25.5, z: -15, w: 20, d: 13, color: '#b3261e', front: 1, kind: 'trees' },
+    { name: 'Farm • Cocoa & Cider Tent', sign: 'Cocoa & Cider', x: 25.5, z: -15, w: 20, d: 13, color: '#1f6b43', front: 1, kind: 'cocoa' },
+    { name: 'Farm • Wreath Market Tent', sign: 'Wreath Market', x: -25.5, z: 17.5, w: 20, d: 13, color: '#1f6b43', front: -1, kind: 'wreaths' },
+    { name: 'Farm • Santa’s Tent', sign: 'Visit Santa', x: 25.5, z: 17.5, w: 20, d: 13, color: '#b3261e', front: -1, kind: 'santa' },
+  ];
+  const cutTrees = []; // [x, y, z, scale, tiltX, tiltZ, yaw]
+  const giftColors = ['#c0392b', '#2e7d4f', '#2f6fb3', '#d8a72e', '#8e44ad'];
+  const table = (x, z, w, d, h = 0.86) => {
+    add(makeBox(w, 0.08, d, woodMat, x, h, z, true));
+    for (const a of [-1, 1]) for (const b of [-1, 1]) add(makeBox(0.09, h, 0.09, darkWoodMat, x + a * (w / 2 - 0.12), h / 2, z + b * (d / 2 - 0.12)));
+    solid(x, z, w / 2, d / 2);
+  };
+  const bale = (x, z, y = 0, rotated = false) => {
+    const [w, d] = rotated ? [0.75, 1.3] : [1.3, 0.75];
+    add(makeBox(w, 0.68, d, strawMat, x, y + 0.36, z, true));
+    for (const o of [-0.3, 0.3]) {
+      add(rotated ? makeBox(d * 0 + 0.77, 0.7, 0.05, baleBandMat, x, y + 0.36, z + o) : makeBox(0.05, 0.7, 0.77, baleBandMat, x + o, y + 0.36, z));
+    }
+    if (y === 0) solid(x, z, w / 2, d / 2);
+  };
+  const candyCane = (x, z, h = 2.2) => {
+    const n = 8;
+    for (let i = 0; i < n; i++) addCylinder(villageGroup, 0.09, 0.09, h / n, 8, i % 2 ? redMat : whiteMat, x, (h / n) * (i + 0.5), z);
+    for (let i = 0; i < 6; i++) {
+      const arc = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.09, 6, 4, Math.PI / 6), i % 2 ? whiteMat : redMat);
+      arc.position.set(x + 0.32, h, z);
+      arc.rotation.z = (i * Math.PI) / 6;
+      add(arc);
+    }
+    solid(x, z, 0.12, 0.12);
+  };
+
+  for (const t of tents) {
+    const { x, z, w, d, front } = t;
+    const roof = new THREE.Mesh(createTentRoofGeometry(w, d), tentMat(t.color));
+    roof.position.set(x, 0, z);
+    roof.customDepthMaterial = _tentShadowMat;
+    roof.castShadow = true;
+    roof.receiveShadow = true;
+    add(roof);
+    add(makeBox(w - 0.4, 0.06, d - 0.4, sharedMat({ color: '#b98f5a', roughness: 0.97 }), x, 0.04, z, false, true));
+
+    // Poles: two tall ones at the peaks, shorter ones around the edge
+    for (const s of [-1, 1]) {
+      const px = x + (s * w) / 4;
+      const top = TENT_EAVE + TENT_RISE;
+      addCylinder(villageGroup, 0.1, 0.1, top + 0.5, 8, whiteMat, px, (top + 0.5) / 2, z);
+      const flag = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), goldMat);
+      flag.position.set(px, top + 0.55, z);
+      add(flag);
+      solid(px, z, 0.14, 0.14);
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), glowMat);
+      lantern.position.set(px, 3.5, z + 0.35);
+      add(lantern);
+      registerLightFixture(px, 3.35, z + 0.4, '#ffd9a0', 17, 16);
+    }
+    const edgePoles = [];
+    for (const px of [-w / 2, -w / 6, w / 6, w / 2]) edgePoles.push([px, -d / 2], [px, d / 2]);
+    edgePoles.push([-w / 2, 0], [w / 2, 0]);
+    for (const [ex, ez] of edgePoles) {
+      const px = x + ex * 0.985;
+      const pz = z + ez * 0.985;
+      addCylinder(villageGroup, 0.06, 0.06, TENT_EAVE, 7, whiteMat, px, TENT_EAVE / 2, pz);
+      solid(px, pz, 0.1, 0.1);
+    }
+    // Lights around the eaves and from each peak to the corners, just under the canvas
+    const hw = w / 2 - 0.25;
+    const hd = d / 2 - 0.25;
+    const y = TENT_EAVE - 0.05;
+    string(x - hw, y, z - hd, x + hw, y, z - hd, 0.12, 0.7);
+    string(x - hw, y, z + hd, x + hw, y, z + hd, 0.12, 0.7);
+    string(x - hw, y, z - hd, x - hw, y, z + hd, 0.12, 0.7);
+    string(x + hw, y, z - hd, x + hw, y, z + hd, 0.12, 0.7);
+    for (const s of [-1, 1]) for (const b of [-1, 1]) string(x + (s * w) / 4, 4.5, z, x + s * hw, y, z + b * hd, 0.5, 0.7);
+
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 1.15, 0.1),
+      new THREE.MeshBasicMaterial({ map: createSignTexture(t.sign, t.color, '#fff6dc', '#f3e3b0') })
+    );
+    board.position.set(x, TENT_EAVE + 0.35, z + front * (d / 2 + 0.1));
+    add(board);
+
+    // Everything below is placed relative to the open front: f(0) is the front edge, f(1) the back
+    const f = (k) => z + front * (d / 2) * (1 - 2 * k);
+    if (t.kind === 'trees') {
+      for (const s of [-1, 1]) {
+        for (let i = 0; i < 3; i++) for (const k of [0.3, 0.72]) {
+          const px = x + s * (2.6 + i * 2.6);
+          const pz = f(k);
+          cutTrees.push([px, 0.12, pz, 0.72 + rng() * 0.18, 0, 0, rng() * 6]);
+          add(makeBox(0.8, 0.09, 0.12, darkWoodMat, px, 0.13, pz), makeBox(0.12, 0.09, 0.8, darkWoodMat, px, 0.13, pz));
+          solid(px, pz, 0.5, 0.5);
+        }
+      }
+      // Netted trees stacked on a rack at the back
+      for (let i = 0; i < 5; i++) {
+        const roll = addCylinder(villageGroup, 0.1, 0.3, 2.6, 8, sharedMat({ color: '#2c5b3c', roughness: 0.95, flatShading: true }), x, 0.42 + (i > 2 ? 0.5 : 0), f(0.93) + (i % 3) * 0.55 * front - (i > 2 ? -0.28 : 0) * front);
+        roll.rotation.z = Math.PI / 2;
+      }
+      solid(x, f(0.93) + 0.55 * front, 1.35, 0.9);
+      // Netting funnel on legs
+      const funnel = addCylinder(villageGroup, 0.62, 0.34, 1.1, 14, redMat, x - 0.1, 1.15, f(0.5));
+      funnel.rotation.z = Math.PI / 2;
+      for (const a of [-0.35, 0.35]) add(makeBox(0.08, 1.0, 0.7, metalMat, x - 0.1 + a, 0.5, f(0.5)));
+      solid(x - 0.1, f(0.5), 0.65, 0.65);
+    } else if (t.kind === 'cocoa') {
+      const cz = f(0.82);
+      add(makeBox(8.0, 1.0, 0.9, woodMat, x, 0.55, cz, true), makeBox(8.3, 0.09, 1.1, darkWoodMat, x, 1.1, cz));
+      solid(x, cz, 4.15, 0.55);
+      for (const o of [-2.8, -1.7, 1.7, 2.8]) {
+        addCylinder(villageGroup, 0.3, 0.34, 0.62, 14, metalMat, x + o, 1.46, cz);
+        addCylinder(villageGroup, 0.1, 0.31, 0.16, 14, goldMat, x + o, 1.85, cz);
+      }
+      for (let i = 0; i < 9; i++) addCylinder(villageGroup, 0.07, 0.055, 0.15, 8, i % 2 ? redMat : whiteMat, x - 0.8 + i * 0.2, 1.22, cz + front * 0.25);
+      const menu = new THREE.Mesh(
+        new THREE.BoxGeometry(4.6, 1.15, 0.08),
+        new THREE.MeshBasicMaterial({ map: createSignTexture('Cocoa & Cookies', '#22282c', '#fef3c7', '#8a5a33') })
+      );
+      menu.position.set(x, 2.35, f(0.95));
+      add(menu);
+      for (const o of [-2.1, 2.1]) {
+        add(makeBox(0.09, 2.4, 0.09, darkWoodMat, x + o, 1.2, f(0.965)));
+        solid(x + o, f(0.965), 0.08, 0.08);
+      }
+      for (const o of [-6.6, 0, 6.6]) {
+        const tz = f(0.32);
+        table(x + o, tz, 2.4, 0.95, 0.8);
+        for (const b of [-1, 1]) {
+          add(makeBox(2.4, 0.07, 0.34, woodMat, x + o, 0.48, tz + b * 0.95, true));
+          for (const a of [-0.9, 0.9]) add(makeBox(0.08, 0.46, 0.3, darkWoodMat, x + o + a, 0.24, tz + b * 0.95));
+          solid(x + o, tz + b * 0.95, 1.2, 0.18);
+        }
+      }
+    } else if (t.kind === 'wreaths') {
+      for (const o of [-6.4, 0, 6.4]) {
+        const pz = f(0.55);
+        const px = x + o;
+        add(makeBox(3.2, 2.1, 0.1, woodMat, px, 1.35, pz, true));
+        for (const a of [-1.5, 1.5]) add(makeBox(0.12, 2.5, 0.16, darkWoodMat, px + a, 1.25, pz));
+        for (const a of [-1.0, 0, 1.0]) for (const yy of [0.9, 1.85]) {
+          addWreath(villageGroup, px + a, yy, pz + 0.12, 0);
+          addWreath(villageGroup, px + a, yy, pz - 0.12, Math.PI);
+        }
+        solid(px, pz, 1.6, 0.18);
+      }
+      for (const o of [-4.0, 4.0]) {
+        const tz = f(0.18);
+        table(x + o, tz, 3.4, 1.0);
+        for (let i = 0; i < 6; i++) {
+          const px = x + o - 1.35 + i * 0.54;
+          addCylinder(villageGroup, 0.13, 0.1, 0.2, 8, goldMat, px, 1.0, tz);
+          const bloom = new THREE.Mesh(new THREE.IcosahedronGeometry(0.22, 0), i % 3 === 1 ? whiteMat : redMat);
+          bloom.position.set(px, 1.24, tz);
+          add(bloom);
+        }
+      }
+      table(x, f(0.87), 7.0, 1.0);
+      for (let i = 0; i < 9; i++) {
+        const gs = 0.34 + rng() * 0.28;
+        const gx = x - 3.0 + i * 0.75;
+        add(makeBox(gs, gs, gs, sharedMat({ color: giftColors[i % 5], roughness: 0.45 }), gx, 0.9 + gs / 2, f(0.87), true));
+        add(makeBox(gs + 0.02, gs + 0.02, 0.07, whiteMat, gx, 0.9 + gs / 2, f(0.87)));
+      }
+    } else {
+      // Santa's chair on a carpeted platform with a tree on either side
+      const pz = f(0.78);
+      const back = -front;
+      add(makeBox(7.0, 0.1, 3.0, darkWoodMat, x, 0.1, pz, false, true));
+      add(makeBox(2.0, 0.03, 7.6, redMat, x, 0.09, f(0.33), false, true));
+      add(makeBox(1.5, 0.55, 1.0, redMat, x, 0.5, pz, true), makeBox(1.6, 1.9, 0.22, redMat, x, 1.35, pz + back * 0.5, true));
+      add(makeBox(1.76, 0.12, 0.28, goldMat, x, 2.34, pz + back * 0.5), makeBox(1.9, 2.1, 0.12, goldMat, x, 1.25, pz + back * 0.6));
+      for (const a of [-1, 1]) {
+        add(makeBox(0.2, 0.9, 1.0, goldMat, x + a * 0.85, 0.6, pz, true));
+        cutTrees.push([x + a * 2.6, 0.14, pz, 0.85, 0, 0, a]);
+        solid(x + a * 2.6, pz, 0.55, 0.55);
+        candyCane(x + a * 3.6 - 0.16, f(0.5));
+        for (let i = 0; i < 3; i++) {
+          const gs = 0.4 + i * 0.1;
+          add(makeBox(gs, gs, gs, sharedMat({ color: giftColors[(i + a + 1) % 5], roughness: 0.45 }), x + a * (1.45 + i * 0.12), 0.15 + gs / 2, pz + front * (0.5 + i * 0.32), true));
+        }
+        solid(x + a * 1.55, pz + front * 0.8, 0.35, 0.65);
+        for (const k of [0.25, 0.45]) for (const o of [5.6, 7.2]) bale(x + a * o, f(k));
+      }
+      solid(x, pz + back * 0.05, 0.98, 0.65);
+    }
+    customRegions.push({ name: t.name, x1: x - w / 2, z1: z - d / 2, x2: x + w / 2, z2: z + d / 2, color: t.color });
+  }
+
+  // ---- Rows of trees ----
+  const rowSpots = [];
+  const row = (xs, z0, z1, step) => {
+    for (const x of xs) for (let z = z0; z <= z1; z += step) rowSpots.push([x, z]);
+  };
+  const sideXs = [6.9, 10.0, 13.1];
+  for (const s of [-1, 1]) {
+    row(sideXs.map((x) => x * s), -35, -9.4, 3.1);
+    row(sideXs.map((x) => x * s), 11.4, 35, 3.1);
+    row([39.6, 42.8].map((x) => x * s), -35, -7.6, 3.1);
+    row([39.6, 42.8].map((x) => x * s), 9.8, 35, 3.1);
+    for (const z of [-35, -31.9, -28.8, -25.7]) for (let x = 17.8; x < 37.5; x += 3.1) rowSpots.push([s * x, z]);
+    for (const z of [28.2, 31.3, 34.4]) for (let x = 17.8; x < 37.5; x += 3.1) rowSpots.push([s * x, z]);
+  }
+  const poleSpots = customColliders.slice();
+  const farmTrees = [];
+  for (const [bx, bz] of rowSpots) {
+    const x = bx + (rng() - 0.5) * 0.35;
+    const z = bz + (rng() - 0.5) * 0.35;
+    if (poleSpots.some((c) => x > c.minX - 0.9 && x < c.maxX + 0.9 && z > c.minZ - 0.9 && z < c.maxZ + 0.9)) continue;
+    if (rng() < 0.07) {
+      // Already cut: only the stump is left
+      addCylinder(villageGroup, 0.15, 0.19, 0.28, 8, woodMat, x, 0.14, z);
+      continue;
+    }
+    const scale = 0.72 + rng() * 0.5;
+    farmTrees.push([x, 0, z, scale, 0, 0, rng() * 6]);
+    solid(x, z, 0.62 * scale, 0.62 * scale);
+  }
+
+  const treeMat = sharedMat({ color: '#ffffff', vertexColors: true, roughness: 0.92, side: THREE.DoubleSide });
+  const kinds = [createFarmTreeGeometry(6, 1.05, 3.0, isNight), createFarmTreeGeometry(7, 0.85, 3.3, isNight), createFarmTreeGeometry(5, 1.15, 2.6, isNight), createFarmTreeGeometry(6, 1.05, 3.0, false)];
+  const batches = new Map();
+  [...farmTrees, ...cutTrees].forEach((t, i) => {
+    // Trees already cut and brought under the tents have no snow on them
+    const kind = i >= farmTrees.length ? 3 : Math.floor(rng() * 3);
+    // Batches are split by area so rows out of view are skipped
+    const key = `${kind}|${t[0] < -15 ? 0 : t[0] < 15 ? 1 : 2}|${t[2] < 0 ? 0 : 1}`;
+    if (!batches.has(key)) batches.set(key, { kind, list: [] });
+    batches.get(key).list.push(t);
+  });
+  const dummy = new THREE.Object3D();
+  const tint = new THREE.Color();
+  const usedKinds = new Set();
+  for (const { kind, list } of batches.values()) {
+    const mesh = new THREE.InstancedMesh(usedKinds.has(kind) ? kinds[kind].clone() : kinds[kind], treeMat, list.length);
+    usedKinds.add(kind);
+    list.forEach(([x, y, z, sc, rx, rz, yawA], i) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(rx, yawA, rz);
+      dummy.scale.set(sc, sc * (0.94 + rng() * 0.14), sc);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.setColorAt(i, tint.setHSL(0.28 + rng() * 0.12, 0.18, 0.82 + rng() * 0.14));
+    });
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    add(mesh);
+  }
+
+  // ---- The farm's showpiece tree in the middle ----
+  addCylinder(villageGroup, 2.5, 2.7, 0.22, 10, darkWoodMat, 0, 0.12, 0);
+  queueTree(villageGroup, 0, 0.23, 0, createRNG(Math.floor(rng() * 1e9)), 'low', 2.4, 110);
+  solid(0, 0, 1.95, 1.95);
+  for (const [bx, bz] of [[-3.1, 2.6], [3.1, 2.6], [-3.1, -2.6], [3.1, -2.6]]) bale(bx, bz);
+
+  // ---- Entrance arch, just ahead of the starting point ----
+  for (const s of [-1, 1]) {
+    add(makeBox(0.4, 4.4, 0.4, darkWoodMat, s * 3.4, 2.2, 26.0, true));
+    solid(s * 3.4, 26.0, 0.2, 0.2);
+    addWreath(villageGroup, s * 3.4, 2.4, 26.25, 0);
+  }
+  add(makeBox(7.6, 0.35, 0.45, darkWoodMat, 0, 4.45, 26.0, true));
+  const archSign = new THREE.Mesh(
+    new THREE.BoxGeometry(5.8, 1.3, 0.14),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('Evergreen Tree Farm', '#14432a', '#fff6dc', '#d4af37') })
+  );
+  archSign.position.set(0, 3.6, 26.0);
+  add(archSign);
+
+  // ---- Red pickup with a tree in the bed ----
+  const truck = (x, z) => {
+    const glass = sharedMat({ color: '#9fc4d8', roughness: 0.15, metalness: 0.3 });
+    add(makeBox(4.6, 0.5, 1.8, redMat, x, 0.82, z, true), makeBox(1.25, 0.42, 1.7, redMat, x - 1.65, 1.25, z, true));
+    add(makeBox(1.35, 1.0, 1.66, redMat, x - 0.4, 1.55, z, true), makeBox(1.37, 0.5, 1.4, glass, x - 0.4, 1.72, z), makeBox(1.0, 0.5, 1.68, glass, x - 0.4, 1.72, z));
+    for (const b of [-0.86, 0.86]) add(makeBox(2.0, 0.42, 0.1, redMat, x + 1.3, 1.25, z + b, true));
+    add(makeBox(0.1, 0.42, 1.8, redMat, x + 2.26, 1.25, z), makeBox(0.12, 0.2, 1.9, whiteMat, x - 2.36, 0.68, z));
+    for (const a of [-1.45, 1.45]) for (const b of [-0.88, 0.88]) {
+      const wheel = addCylinder(villageGroup, 0.42, 0.42, 0.26, 14, blackMat, x + a, 0.42, z + b);
+      wheel.rotation.x = Math.PI / 2;
+      const hub = addCylinder(villageGroup, 0.2, 0.2, 0.28, 10, whiteMat, x + a, 0.42, z + b);
+      hub.rotation.x = Math.PI / 2;
+    }
+    for (const b of [-0.6, 0.6]) {
+      const lampMesh = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), glowMat);
+      lampMesh.position.set(x - 2.3, 1.2, z + b);
+      add(lampMesh);
+    }
+    const load = new THREE.Mesh(kinds[3].clone(), treeMat);
+    load.scale.setScalar(0.72);
+    load.rotation.z = -Math.PI / 2 + 0.12;
+    load.position.set(x + 0.55, 1.55, z);
+    load.castShadow = true;
+    add(load);
+    solid(x, z, 2.4, 0.98);
+  };
+  truck(-14.6, 2.2);
+
+  // ---- Red barn at the east end of the lane ----
+  const barnX = 41.2;
+  add(makeBox(7.0, 4.2, 9.0, redMat, barnX, 2.1, 1.2, true));
+  const gable = new THREE.Shape([new THREE.Vector2(-5.0, 0), new THREE.Vector2(5.0, 0), new THREE.Vector2(0, 3.0)]);
+  const barnRoof = new THREE.Mesh(new THREE.ExtrudeGeometry(gable, { depth: 7.8, bevelEnabled: false }), sharedMat({ color: '#4a4f57', roughness: 0.85 }));
+  barnRoof.rotation.y = -Math.PI / 2;
+  barnRoof.position.set(barnX + 3.9, 4.2, 1.2);
+  barnRoof.castShadow = true;
+  add(barnRoof);
+  const barnFront = barnX - 3.56;
+  add(makeBox(0.08, 3.0, 3.6, darkWoodMat, barnFront, 1.55, 1.2));
+  for (const [yy, zz, h, dd] of [[3.1, 1.2, 0.18, 3.9], [0.12, 1.2, 0.18, 3.9], [1.6, -0.7, 3.1, 0.18], [1.6, 3.1, 3.1, 0.18], [1.6, 1.2, 3.0, 0.14]]) {
+    add(makeBox(0.14, h, dd, whiteMat, barnFront - 0.05, yy, zz));
+  }
+  for (const [dz, r] of [[0.26, 0.55], [2.14, -0.55]]) {
+    const brace = makeBox(0.1, 3.3, 0.14, whiteMat, barnFront - 0.05, 1.6, dz);
+    brace.rotation.x = r;
+    add(brace);
+  }
+  addWreath(villageGroup, barnFront - 0.2, 3.8, 1.2, -Math.PI / 2);
+  solid(barnX, 1.2, 3.6, 4.6);
+  registerLightFixture(barnFront - 1.0, 3.6, 1.2, '#ffd9a0', 14, 14);
+
+  // Stacked bales and a price board along the lane
+  for (const [bx, bz] of [[-39, -3.2], [-37.6, -3.2], [-39, 5.2], [17.5, 6.6], [18.9, 6.6], [-20.5, -4.4]]) bale(bx, bz);
+  bale(-38.3, -3.2, 0.68);
+  bale(18.2, 6.6, 0.68);
+  const price = new THREE.Mesh(
+    new THREE.BoxGeometry(2.6, 0.7, 0.08),
+    new THREE.MeshBasicMaterial({ map: createSignTexture('Cut Your Own!', '#22282c', '#fef3c7', '#8a5a33') })
+  );
+  price.position.set(7.6, 1.6, 8.6);
+  add(price, makeBox(0.1, 1.9, 0.1, darkWoodMat, 6.6, 0.95, 8.52), makeBox(0.1, 1.9, 0.1, darkWoodMat, 8.6, 0.95, 8.52));
+  solid(7.6, 8.55, 1.3, 0.12);
+
+  // ---- Split-rail fence around the farm ----
+  const fence = (x1, z1, x2, z2) => {
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    const alongX = Math.abs(x2 - x1) > 0.1;
+    const mx = (x1 + x2) / 2;
+    const mz = (z1 + z2) / 2;
+    for (const y of [0.45, 0.95]) add(alongX ? makeBox(len, 0.12, 0.08, woodMat, mx, y, mz, true) : makeBox(0.08, 0.12, len, woodMat, mx, y, mz, true));
+    const n = Math.round(len / 3);
+    for (let i = 0; i <= n; i++) add(makeBox(0.16, 1.25, 0.16, darkWoodMat, x1 + ((x2 - x1) * i) / n, 0.62, z1 + ((z2 - z1) * i) / n, true));
+    solid(mx, mz, alongX ? len / 2 : 0.12, alongX ? 0.12 : len / 2);
+  };
+  fence(-FARM_HALF_X, -FARM_HALF_Z, FARM_HALF_X, -FARM_HALF_Z);
+  fence(-FARM_HALF_X, FARM_HALF_Z, FARM_HALF_X, FARM_HALF_Z);
+  fence(-FARM_HALF_X, -FARM_HALF_Z, -FARM_HALF_X, FARM_HALF_Z);
+  fence(FARM_HALF_X, -FARM_HALF_Z, FARM_HALF_X, FARM_HALF_Z);
+
+  // ---- Bulbs and wires, drawn as a handful of batches that twinkle out of step ----
+  const wireGeo = new THREE.BufferGeometry();
+  wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(wirePts, 3));
+  add(new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: '#15181c' })));
+  const bulbMats = [];
+  for (let g = 0; g < 3; g++) {
+    const list = bulbs.map((p, i) => [p, i]).filter(([, i]) => i % 3 === g);
+    const mat = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false });
+    const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.075, 1), mat, list.length);
+    list.forEach(([p, i], k) => {
+      dummy.position.set(p[0], p[1] - 0.09, p[2]);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1.25, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(k, dummy.matrix);
+      mesh.setColorAt(k, tint.set(BULB_COLORS[i % BULB_COLORS.length]));
+    });
+    add(mesh);
+    bulbMats.push(mat);
+  }
+  treeFarmUpdater = {
+    update(elapsed) {
+      bulbMats.forEach((m, i) => m.color.setScalar(1.35 + Math.sin(elapsed * 1.7 + i * 2.1) * 0.3));
+    },
+  };
+
+  // ---- Orbs, snowballs and enemies ----
+  const orbSpots = [
+    ...tents.flatMap((t) => [[t.x - 1.2, t.z + t.front * 1.2], [t.x + (t.w / 2 - 1.2), t.z - t.front * 1.6]]),
+    [-8.4, -33.4], [8.4, -27.2], [-11.5, -17.9], [11.5, 19.0], [-8.4, 25.2], [8.4, 33.0],
+    [-41.2, -21.0], [41.2, -30.3], [-41.2, 26.8], [41.2, 20.4], [-27.0, -30.4], [27.0, 29.8],
+  ];
+  for (const [ox, oz] of orbSpots.slice(0, stageCfg.orbCount)) orbs.push(createFloatingCosmicOrb(ox, 1.35, oz, rng));
+  if (orbCountEl) orbCountEl.textContent = '0';
+  if (orbTotalEl) orbTotalEl.textContent = String(orbs.length);
+
+  const isClear = (x, z, r) => !customColliders.some((c) => x > c.minX - r && x < c.maxX + r && z > c.minZ - r && z < c.maxZ + r);
+  for (let i = 0; i < 26; i++) {
+    const alongLane = i % 2 === 0;
+    const x = alongLane ? (rng() - 0.5) * 70 : (rng() - 0.5) * 6;
+    const z = alongLane ? 1.2 + (rng() - 0.5) * 12 : (rng() - 0.5) * 66;
+    if (isClear(x, z, 0.6)) spawnSnowballPickup(x, 1.0, z, rng, rng() < 0.35 ? 5 : 1);
+  }
+  const enemySpots = [
+    [-10, -3], [10, -3], [-26, 3], [26, 3], [0, -12], [0, -22], [-33, 0], [33, 3],
+    [0, -31], [-20, 6], [22, -3], [2, 12], [-30, -4], [12, 5], [30, 6], [-2, -27],
+  ];
+  for (let i = 0; i < stageCfg.robots + stageCfg.snowmen; i++) {
+    const [ex, ez] = enemySpots[i % enemySpots.length];
+    enemies.push(i < stageCfg.robots ? createRobotEnemy(ex, ez, rng) : createSnowmanEnemy(ex, ez, rng));
+  }
+
+  scene.add(villageGroup);
+  buildingsEl.textContent = 'Christmas Tree Farm';
+  renderer.shadowMap.needsUpdate = true;
+  playerPos.set(0, 1.65, 33.5);
+  yaw = 0;
+  pitch = 0.03;
+}
+
 // Keep ALL enemies safely away from player spawn & enforce stage enemy progression + exact single floating snowballs!
 function enforceEnemySpawnSafety() {
   const rng = createRNG(currentSeed + stageNum * 97);
-  const baseStage = ((stageNum - 1) % 20) + 1;
-  const bonusHp = stageNum >= 41 ? 2 : stageNum >= 21 ? 1 : 0;
+  const baseStage = getBaseStage(stageNum);
+  const bonusHp = getStageLoop(stageNum);
 
-  // 1. Enforce exact Enemy Progression Schedule (using loop-aware baseStage 1-20):
+  // 1. Enforce exact Enemy Progression Schedule (using loop-aware baseStage):
   // Stages 1-2: standard robots only (Stage 2+ introduces raccoon thief via spawnStageGiftBoxes)
   // Stages 3-4: standard robots + raccoons
   // Stages 5-6: introduces evil snowmen
@@ -8610,7 +9972,7 @@ function enforceEnemySpawnSafety() {
       }
     }
   }
-  // Apply loop HP bonus: +1 HP on Stages 21-40, +2 HP on Stages 41-60!
+  // Apply loop HP bonus: +1 HP on loop 2, +2 HP on loop 3!
   if (bonusHp > 0) {
     for (const e of enemies) {
       e.hp = (e.hp || 1) + bonusHp;
@@ -8656,9 +10018,9 @@ function enforceEnemySpawnSafety() {
     }
   }
 
-  // 3. Floating 5-snowball atom packs scattered across ALL stages (even Stages 1-20),
+  // 3. Floating 5-snowball atom packs scattered across ALL stages (even loop 1),
   //    scaling up in Loops 1 & 2!
-  const maxFloating5Packs = stageNum >= 41 ? 8 : stageNum >= 21 ? 5 : 3;
+  const maxFloating5Packs = getStageLoop(stageNum) >= 2 ? 8 : getStageLoop(stageNum) >= 1 ? 5 : 3;
   let kept5Packs = 0;
   for (let i = snowballPickups.length - 1; i >= 0; i--) {
     const sp = snowballPickups[i];
@@ -8758,6 +10120,8 @@ function enforceReachableOrbs() {
 
 // ---------- Build Village Environment (Streets, Plaza, Lamp Posts, Trees) ----------
 function buildVillage(seed) {
+  beginStageLoad();
+  resetAdaptiveResolution();
   disposeGroup(villageGroup);
   villageGroup = new THREE.Group();
   buildings = [];
@@ -8777,6 +10141,8 @@ function buildVillage(seed) {
   activePortal = null;
   fountainUpdater = null;
   stageLightFixtures = [];
+  villageRoomLights = [];
+  villageRoomLightPool = [];
   giftBoxes = [];
   gemPickups = [];
   isBoardwalkStage = false;
@@ -8789,6 +10155,8 @@ function buildVillage(seed) {
   isMallStage = false;
   isAquariumStage = false;
   aquariumUpdater = null;
+  isTreeFarmStage = false;
+  treeFarmUpdater = null;
   spawnGraceTimer = 2.8;
   factoryColliders = [];
   factoryRooms = [];
@@ -8831,54 +10199,70 @@ function buildVillage(seed) {
 
   if (stageCfg.layout === 'boardwalk') {
     buildStage04Boardwalk(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('boardwalk', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'factory') {
     buildStage06Factory(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('factory', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'city') {
     buildStage08City(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('city', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'forest-huts') {
     buildStage10ForestHuts(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('forest-huts', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'hotel') {
     buildStage12Hotel(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('hotel', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'theater') {
     buildStage15Theater(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('theater', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'modern-neighborhood') {
     buildStage16ModernNeighborhood(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('modern-neighborhood', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'mall') {
     buildStage18Galleria(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('mall', rng);
+    enforceEnemySpawnSafety();
+    return;
+  }
+  if (stageCfg.layout === 'tree-farm') {
+    buildStage21TreeFarm(seed, rng, stageCfg);
+    bakeCustomStage();
+    spawnStageGiftBoxes('tree-farm', rng);
     enforceEnemySpawnSafety();
     return;
   }
   if (stageCfg.layout === 'aquarium') {
     buildStage20Aquarium(seed, rng, stageCfg);
+    bakeCustomStage();
     spawnStageGiftBoxes('aquarium', rng);
     enforceEnemySpawnSafety();
     return;
@@ -8955,6 +10339,12 @@ function buildVillage(seed) {
       const hDef = HOUSE_STYLES[Math.floor(rng() * HOUSE_STYLES.length)];
       buildHouse(hDef, lot.x, lot.z, lot.rotY, rng, houseCounter++);
     }
+  }
+
+  for (let i = 0; i < ROOM_LIGHT_POOL; i++) {
+    const pl = new THREE.PointLight(ROOM_LIGHT.color, 0, ROOM_LIGHT.distance, ROOM_LIGHT.decay);
+    villageRoomLightPool.push(pl);
+    villageGroup.add(pl);
   }
 
   // Lamp Posts along Main Street & Evergreen Ave
@@ -9169,7 +10559,7 @@ function isWallBlockingRay(wx, wz) {
     }
     return false;
   }
-  if (isCityStage || isForestHutsStage || isHotelStage || isTheaterStage || isModernStage || isMallStage || isAquariumStage) {
+  if (isCityStage || isForestHutsStage || isHotelStage || isTheaterStage || isModernStage || isMallStage || isAquariumStage || isTreeFarmStage) {
     const isUp = (isHotelStage && (playerPos.y - 1.65) > 2.2) || (isMallStage && (playerPos.y - 1.65) > 2.4);
     for (const c of customColliders) {
       if (c.enabled === false) continue;
@@ -9206,7 +10596,7 @@ function hasLineOfSight(x1, z1, x2, z2) {
   return true;
 }
 
-function isEnemyBlocked(nx, nz) {
+function isEnemyBlocked(nx, nz, px = nx, pz = nz) {
   if (isAquariumStage) {
     if (Math.abs(nx) > 17.5 || nz > 27.5 || nz < -29.5) return true;
     for (const c of customColliders) {
@@ -9246,7 +10636,7 @@ function isEnemyBlocked(nx, nz) {
     }
     return false;
   }
-  if (isCityStage || isForestHutsStage) {
+  if (isCityStage || isForestHutsStage || isTreeFarmStage) {
     if (Math.abs(nx) > 52 || Math.abs(nz) > 48) return true;
     for (const c of customColliders) {
       if (nx > c.minX - 0.55 && nx < c.maxX + 0.55 && nz > c.minZ - 0.55 && nz < c.maxZ + 0.55) {
@@ -9278,6 +10668,8 @@ function isEnemyBlocked(nx, nz) {
     for (const obs of boardwalkObstacles) {
       if (Math.hypot(nx - obs.x, nz - obs.z) < obs.r + 0.55) return true;
     }
+    if (hitsBoardwalkWall(px, pz, nx, nz, BOARDWALK_DECK_Y, 0.5)) return true;
+    if (boardwalkWalkables.some((w) => w.type === 'stair' && isOnStair(w, nx, nz))) return true;
     let onDeck = false;
     for (const w of boardwalkWalkables) {
       if (w.elevated || w.type === 'stair') continue;
@@ -9452,7 +10844,7 @@ function isBlocked(nx, nz) {
     }
     return false;
   }
-  if (isCityStage || isForestHutsStage) {
+  if (isCityStage || isForestHutsStage || isTreeFarmStage) {
     if (Math.abs(nx) > 54 || Math.abs(nz) > 50) return true;
     for (const c of customColliders) {
       if (
@@ -9502,6 +10894,7 @@ function isBlocked(nx, nz) {
       if (Math.hypot(nx - obs.x, nz - obs.z) < obs.r + PLAYER_RADIUS) return true;
     }
     const footY = playerPos.y - 1.65;
+    if (hitsBoardwalkWall(playerPos.x, playerPos.z, nx, nz, footY, PLAYER_RADIUS)) return true;
     for (const w of boardwalkWalkables) {
       if (w.elevated && footY < w.y - 1.1) continue;
       if (pointInsideWalkable(nx, nz, w, 0.24)) {
@@ -9540,7 +10933,7 @@ function isBlocked(nx, nz) {
 }
 
 function getCurrentLocationLabel() {
-  if (isCityStage || isForestHutsStage || isHotelStage || isTheaterStage || isMallStage || isAquariumStage) {
+  if (isCityStage || isForestHutsStage || isHotelStage || isTheaterStage || isMallStage || isAquariumStage || isTreeFarmStage) {
     const px = playerPos.x;
     const pz = playerPos.z;
     const isUp = (isHotelStage && (playerPos.y - 1.65) > 2.2) || (isMallStage && (playerPos.y - 1.65) > 2.4);
@@ -9549,6 +10942,7 @@ function getCurrentLocationLabel() {
       if (r.floor === 'down' && isUp) continue;
       if (px >= r.x1 && px <= r.x2 && pz >= r.z1 && pz <= r.z2) return r.name;
     }
+    if (isTreeFarmStage) return 'Farm • Christmas Tree Rows';
     if (isCityStage) return 'City • Downtown Avenue';
     if (isForestHutsStage) return 'Forest • Woodland Trail';
     if (isTheaterStage) return 'Theater • Grand Lobby';
@@ -9609,6 +11003,23 @@ function renderMinimap() {
     for (const r of customRegions) {
       mapCtx.fillStyle = r.color || '#0f766e';
       mapCtx.fillRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+    }
+    mapCtx.fillStyle = '#22c55e';
+    mapCtx.beginPath();
+    mapCtx.arc(toX(0), toY(0), 3.6, 0, Math.PI * 2);
+    mapCtx.fill();
+  } else if (isTreeFarmStage) {
+    mapCtx.fillStyle = '#1b3a26';
+    mapCtx.fillRect(0, 0, cw, ch);
+    mapCtx.fillStyle = '#8a7657';
+    mapCtx.fillRect(toX(-4.2), toY(-36), 8.4 * scaleX, 72 * scaleZ);
+    mapCtx.fillRect(toX(-44), toY(-6.6), 88 * scaleX, 15.6 * scaleZ);
+    for (const r of customRegions) {
+      mapCtx.fillStyle = r.color;
+      mapCtx.strokeStyle = '#fde68a';
+      mapCtx.lineWidth = 1;
+      mapCtx.fillRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
+      mapCtx.strokeRect(toX(r.x1), toY(r.z1), (r.x2 - r.x1) * scaleX, (r.z2 - r.z1) * scaleZ);
     }
     mapCtx.fillStyle = '#22c55e';
     mapCtx.beginPath();
@@ -9884,6 +11295,7 @@ if (bgSelectEl) {
   bgSelectEl.addEventListener('change', (e) => {
     selectedBgChoice = e.target.value;
     applyPerimeterBackground(currentSeed);
+    beginStageLoad();
   });
 }
 
@@ -9917,6 +11329,7 @@ if (stageSelectEl) {
 }
 
 enterBtn.addEventListener('click', () => {
+  warmUpAudio();
   overlayEl.classList.add('hidden');
   engageMouseLook();
   showStageBanner(stageNum);
@@ -9926,7 +11339,7 @@ if (v20ContinueBtn) {
   v20ContinueBtn.addEventListener('click', () => {
     if (victory20El) victory20El.classList.add('hidden');
     isGameOver = false;
-    stageNum = 21;
+    stageNum = MAX_STAGES + 1;
     currentSeed = Math.floor(Math.random() * 900000) + 100000;
     buildVillage(currentSeed);
     engageMouseLook();
@@ -10160,8 +11573,73 @@ if (mapBtn && mapWrapEl) {
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  // Also picks up a new devicePixelRatio when the window moves to another display
+  renderer.setPixelRatio(getMaxPixelRatio() * RES_STEPS[resState.step]);
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
+
+// ---------- Adaptive Resolution ----------
+// Safety net for slower machines: play at full resolution, and only step down when the frame rate
+// stays low. If the lowest step doesn't help, the GPU's pixel load isn't the problem (or the display
+// is capped), so full resolution is restored for the rest of the stage.
+const RES_STEPS = [1, 0.83, 0.67];
+const RES_LOW_FPS = 48;
+const RES_GOOD_FPS = 57;
+const RES_WINDOW = 1.5; // seconds per measurement
+const resState = { step: 0, time: 0, frames: 0, settle: 3, slow: 0, good: 0, raiseAfter: 8, startFps: 0, locked: false };
+
+function setResolutionStep(step) {
+  resState.step = step;
+  resState.settle = 0.5;
+  resState.slow = 0;
+  resState.good = 0;
+  resState.time = 0;
+  resState.frames = 0;
+  renderer.setPixelRatio(getMaxPixelRatio() * RES_STEPS[step]);
+}
+
+// New stage: measure afresh after loading settles, keeping the current resolution.
+function resetAdaptiveResolution() {
+  Object.assign(resState, { time: 0, frames: 0, settle: 3, slow: 0, good: 0, raiseAfter: 8, startFps: 0, locked: false });
+}
+
+function updateAdaptiveResolution(frameTime) {
+  const playing = overlayEl.classList.contains('hidden') && !isGameOver;
+  // Ignore menus, tab switches and one-off stalls
+  if (!playing || resState.locked || frameTime > 0.25) {
+    resState.time = 0;
+    resState.frames = 0;
+    return;
+  }
+  if (resState.settle > 0) {
+    resState.settle -= frameTime;
+    return;
+  }
+  resState.time += frameTime;
+  resState.frames++;
+  if (resState.time < RES_WINDOW) return;
+  const fps = resState.frames / resState.time;
+  resState.time = 0;
+  resState.frames = 0;
+
+  if (fps < RES_LOW_FPS) {
+    resState.good = 0;
+    if (++resState.slow < 2) return;
+    if (resState.step === 0) resState.startFps = fps;
+    if (resState.step < RES_STEPS.length - 1) {
+      // Dropping again soon after a raise means it didn't fit: wait longer before the next try
+      resState.raiseAfter = Math.min(64, resState.raiseAfter * 2);
+      setResolutionStep(resState.step + 1);
+    } else if (resState.startFps > 0 && fps < resState.startFps * 1.1) {
+      setResolutionStep(0);
+      resState.locked = true;
+    }
+  } else {
+    resState.slow = 0;
+    resState.good = fps >= RES_GOOD_FPS ? resState.good + 1 : 0;
+    if (resState.step > 0 && resState.good >= resState.raiseAfter) setResolutionStep(resState.step - 1);
+  }
+}
 
 // ---------- Build Initial Village & Loop ----------
 buildVillage(currentSeed);
@@ -10170,14 +11648,18 @@ applyLightingMode(true);
 const clock = new THREE.Clock();
 let frameCount = 0;
 let fpsAccum = 0;
-const _tmpVec = new THREE.Vector3();
 let lastPromptState = null;
 let lastLocationLabel = '';
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.08);
+  const frameTime = clock.getDelta();
+  const dt = Math.min(frameTime, 0.08);
   const elapsed = clock.elapsedTime;
+  if (stageLoad) {
+    updateStageLoad();
+    return;
+  }
   if (isCheatsOpen) {
     renderer.render(scene, camera);
     return;
@@ -10234,8 +11716,12 @@ function animate() {
     const cosY = Math.cos(yaw);
     const dx = (-sinY * nf + cosY * ns) * speed;
     const dz = (-cosY * nf - sinY * ns) * speed;
-    if (!isBlocked(playerPos.x + dx, playerPos.z)) playerPos.x += dx;
-    if (!isBlocked(playerPos.x, playerPos.z + dz)) playerPos.z += dz;
+    // Take long moves in short steps so a slow frame can't carry the player through a wall
+    const steps = Math.ceil(speed / 0.2);
+    for (let i = 0; i < steps; i++) {
+      if (!isBlocked(playerPos.x + dx / steps, playerPos.z)) playerPos.x += dx / steps;
+      if (!isBlocked(playerPos.x, playerPos.z + dz / steps)) playerPos.z += dz / steps;
+    }
     moving = true;
   }
 
@@ -10250,7 +11736,7 @@ function animate() {
     const target = d.open ? 1 : 0;
     if (Math.abs(d.openFactor - target) > 0.005) {
       d.openFactor += (target - d.openFactor) * Math.min(1, dt * 7.5);
-      d.pivot.rotation.y = d.openFactor * Math.PI * 0.52;
+      d.pivot.rotation.y = d.openFactor * (d.openAngle || Math.PI * 0.52);
       d.collider.enabled = d.openFactor < 0.52;
       renderer.shadowMap.needsUpdate = true;
     }
@@ -10276,16 +11762,9 @@ function animate() {
     locationEl.textContent = locLabel;
   }
 
-  // Dynamic pooled interior lights attached to nearest building
-  let nearestB = null;
-  let nearestDistSq = Infinity;
-  for (const b of buildings) {
-    const dSq = (playerPos.x - b.x) ** 2 + (playerPos.z - b.z) ** 2;
-    if (dSq < nearestDistSq) {
-      nearestDistSq = dSq;
-      nearestB = b;
-    }
-  }
+  updateVillageRoomLights();
+
+  // warmLightPool handles outdoor streetlamps & custom stages
   if (advancedLightingEnabled && stageLightFixtures.length > 0) {
     // Snap the fixed pool of 8 realtime PointLights directly to the 8 closest physical fixtures!
     const px = playerPos.x;
@@ -10326,18 +11805,7 @@ function animate() {
       const pl = warmLightPool[i];
       pl.distance = 9.5;
       pl.decay = 2;
-      if (nearestB && i < nearestB.interiorLights.length) {
-        const lLocal = nearestB.interiorLights[i];
-        const cos = Math.cos(nearestB.rotY);
-        const sin = Math.sin(nearestB.rotY);
-        _tmpVec.set(
-          nearestB.x + (lLocal.x * cos + lLocal.z * sin),
-          2.85,
-          nearestB.z + (-lLocal.x * sin + lLocal.z * cos)
-        );
-        pl.position.copy(_tmpVec);
-        pl.intensity = 10.5;
-      } else if (i === POOL_LIGHT_COUNT - 1) {
+      if (i === POOL_LIGHT_COUNT - 1) {
         // One subtle warm plaza glow around the central square tree
         pl.position.set(0, 3.8, 0);
         pl.intensity = 4.5;
@@ -10405,9 +11873,6 @@ function animate() {
     }
   }
 
-  // Build at most one pending Christmas tree per frame (nearest first)
-  processTreeQueue();
-
   // Only animate (and draw) trees near the player
   for (const te of treeUpdaters) {
     const tdx = playerPos.x - te.wx;
@@ -10435,6 +11900,8 @@ function animate() {
   if (fountainUpdater && fountainUpdater.update) {
     fountainUpdater.update(elapsed, dt);
   }
+
+  if (treeFarmUpdater) treeFarmUpdater.update(elapsed);
 
   // Animate Stage 06/07 moving factory conveyor belts & parts
   if (factoryUpdater && factoryUpdater.update) {
@@ -10475,12 +11942,12 @@ function animate() {
     }
   }
 
-  // Animate swirling portal & advance to next stage on entry (up to Stage 20)
+  // Animate swirling portal & advance to next stage on entry 
   if (activePortal) {
     activePortal.outerRing.rotation.z = elapsed * 1.4;
     activePortal.swirlMat.uniforms.uTime.value = elapsed;
     if (!isGameOver && Math.hypot(playerPos.x - activePortal.x, playerPos.z - activePortal.z) < 2.1) {
-      if (stageNum === 20) {
+      if (stageNum === MAX_STAGES) {
         isGameOver = true;
         mouseLookActive = false;
         if (isLocked && document.exitPointerLock) document.exitPointerLock();
@@ -10789,6 +12256,7 @@ function animate() {
     ex.age += dt;
     const fade = Math.max(0, 1 - ex.age / ex.duration);
 
+    if (ex.raccoon && !updateRaccoonDefeat(ex.raccoon, ex.age, dt)) ex.raccoon = null;
     for (const part of ex.parts) {
       part.vy -= 11.5 * dt;
       part.mesh.position.x += part.vx * dt;
@@ -10920,31 +12388,8 @@ function animate() {
         }
       }
 
-      // Full running animation: stride legs, pump arms (or hold present), sway tail & bounce!
-      const freq = e.carryingGift ? 14.5 : 10.5;
-      e.runPhase += dt * freq;
-      const swing = Math.sin(e.runPhase);
-      const amp = e.carryingGift ? 0.92 : 0.72;
-      e.legL.rotation.x = swing * amp;
-      e.legR.rotation.x = -swing * amp;
-      if (e.carryingGift) {
-        // Both arms lifted forward clutching the stolen present
-        e.armL.rotation.x = -1.18 + Math.sin(e.runPhase * 2) * 0.06;
-        e.armR.rotation.x = -1.18 + Math.sin(e.runPhase * 2) * 0.06;
-        e.armL.rotation.z = 0.18;
-        e.armR.rotation.z = -0.18;
-        e.bodyPivot.rotation.x = 0.16;
-      } else {
-        e.armL.rotation.x = -swing * amp * 0.9;
-        e.armR.rotation.x = swing * amp * 0.9;
-        e.armL.rotation.z = 0;
-        e.armR.rotation.z = 0;
-        e.bodyPivot.rotation.x = 0.08;
-      }
-      e.bodyPivot.position.y = 0.95 + Math.abs(swing) * (e.carryingGift ? 0.12 : 0.08);
-      e.tailPivot.rotation.y = Math.cos(e.runPhase * 0.8) * 0.34;
-      e.tailPivot.rotation.x = Math.sin(e.runPhase * 1.4) * 0.12;
-      e.head.rotation.y = Math.sin(e.runPhase * 0.5) * 0.08;
+      e.runPhase += dt * (e.carryingGift ? 14.5 : 10.5);
+      poseRaccoon(e.model, e.runPhase, !!e.carryingGift);
     } else if (e.kind === 'shooterRobot') {
       if (e.shootState === 'moving') {
         if (distToPlayer < 22 && canSeePlayer) {
@@ -11036,7 +12481,7 @@ function animate() {
 
     const nx = e.x + e.vx * moveSpeed * dt;
     const nz = e.z + e.vz * moveSpeed * dt;
-    if (isEnemyBlocked(nx, nz)) {
+    if (isEnemyBlocked(nx, nz, e.x, e.z)) {
       const ang = Math.random() * Math.PI * 2;
       e.vx = Math.cos(ang);
       e.vz = Math.sin(ang);
@@ -11044,7 +12489,7 @@ function animate() {
     } else {
       e.x = nx;
       e.z = nz;
-      e.group.position.set(e.x, isBoardwalkStage ? BOARDWALK_DECK_Y : 0, e.z);
+      e.group.position.set(e.x, isBoardwalkStage ? getBoardwalkFloorY(e.x, e.z, BOARDWALK_DECK_Y) : 0, e.z);
       e.group.rotation.y = Math.atan2(e.vx, e.vz);
     }
 
@@ -11096,7 +12541,7 @@ function animate() {
     for (let i = 0; i < SNOW_COUNT; i++) {
       const yi = i * 3 + 1;
       let y = sArr[yi] - snowSpeeds[i] * dt;
-      if (y < 0) y = 20;
+      if (y < snowFloor[i]) y = Math.max(SNOW_TOP, snowFloor[i]);
       sArr[yi] = y;
     }
     snowGeo.attributes.position.needsUpdate = true;
@@ -11106,14 +12551,15 @@ function animate() {
     for (let i = 0; i < RAIN_COUNT; i++) {
       const i6 = i * 6;
       let y = rArr[i6 + 1] - rainSpeeds[i] * dt;
-      if (y < 0) y = 22;
+      if (y < rainFloor[i]) y = Math.max(RAIN_TOP, rainFloor[i]);
       rArr[i6 + 1] = y;
-      rArr[i6 + 4] = y - 0.55;
+      rArr[i6 + 4] = y - RAIN_LEN;
     }
     rainGeo.attributes.position.needsUpdate = true;
   }
 
   renderMinimap();
+  updateAdaptiveResolution(frameTime);
   renderer.render(scene, camera);
 }
 
