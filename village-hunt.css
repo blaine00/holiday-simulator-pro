@@ -282,6 +282,43 @@ body {
   50% { opacity: 0.92; }
 }
 
+.vh-pickup-vignette {
+  position: fixed;
+  inset: 0;
+  z-index: 21;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.vh-pickup-vignette.flash-blue {
+  box-shadow: inset 0 0 110px 42px rgba(56, 189, 248, 0.85);
+  background: radial-gradient(circle, rgba(56, 189, 248, 0) 48%, rgba(56, 189, 248, 0.36) 100%);
+  animation: vhPickupFlash 0.45s ease-out forwards;
+}
+
+.vh-pickup-vignette.flash-green {
+  box-shadow: inset 0 0 110px 42px rgba(34, 197, 94, 0.85);
+  background: radial-gradient(circle, rgba(34, 197, 94, 0) 48%, rgba(34, 197, 94, 0.36) 100%);
+  animation: vhPickupFlash 0.45s ease-out forwards;
+}
+
+.vh-pickup-vignette.flash-yellow {
+  box-shadow: inset 0 0 110px 42px rgba(250, 204, 21, 0.88);
+  background: radial-gradient(circle, rgba(250, 204, 21, 0) 48%, rgba(250, 204, 21, 0.38) 100%);
+  animation: vhPickupFlash 0.45s ease-out forwards;
+}
+
+.vh-pickup-vignette.flash-white {
+  box-shadow: inset 0 0 110px 42px rgba(248, 250, 252, 0.9);
+  background: radial-gradient(circle, rgba(248, 250, 252, 0) 48%, rgba(248, 250, 252, 0.38) 100%);
+  animation: vhPickupFlash 0.45s ease-out forwards;
+}
+
+@keyframes vhPickupFlash {
+  0% { opacity: 0.95; }
+  100% { opacity: 0; }
+}
+
 .vh-gameover-card {
   border-color: rgba(239, 68, 68, 0.45);
 }

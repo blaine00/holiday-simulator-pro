@@ -20,25 +20,25 @@ A first-person 3D holiday exploration and snowball-combat game built into **Holi
 | Stage | Environment / Layout | Background | Time of Day | Weather | Orbs | Evil Robots | Evil Snowmen |
 | :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
 | **01** | Christmas Village | Pine Forest | Day | Snowing | 10 | 3 | 0 |
-| **02** | Christmas Village | Pine Forest | Night | Snowing | 15 | 5 | 0 |
-| **03** | Christmas Village *(Brick Plaza Fountain)* | Random | Random | Random | 17 | 4 | 4 |
-| **04** | Woodland Boardwalk Lookout | Pine Forest | Day | Clear | 14 | 4 | 2 |
-| **05** | Woodland Boardwalk Lookout | Pine Forest | Dusk | Raining | 14 | 5 | 3 |
-| **06** | Holiday Toy Factory *(Variant 1)* | Pine Forest | Day | Clear | 16 | 6 | 3 |
-| **07** | Holiday Toy Factory *(Variant 2: Night Shift)* | Pine Forest | Night | Snowing | 16 | 7 | 4 |
-| **08** | Big City Downtown | Mountains | Dusk | Clear | 18 | 7 | 4 |
-| **09** | Big City Downtown *(Snowy Metropolis)* | Mountains | Night | Snowing | 18 | 8 | 5 |
-| **10** | Forest with Wooden Huts | Pine Forest | Day | Clear | 16 | 5 | 6 |
-| **11** | Forest with Wooden Huts *(Misty)* | Pine Forest | Night | Foggy | 16 | 6 | 7 |
-| **12** | Grand Hotel Lobby & Conference Wing | Pine Forest | Day | Clear | 16 | 5 | 4 |
-| **13** | Grand Hotel Lobby & Conference Wing | Pine Forest | Night | Snowing | 16 | 6 | 5 |
-| **14** | Holiday Multiplex Movie Theater | Mountains | Night | Clear | 16 | 5 | 4 |
-| **15** | Holiday Multiplex Movie Theater *(Snowy)* | Mountains | Night | Snowing | 16 | 7 | 5 |
-| **16** | Modern Decorated Neighborhood | Pine Forest | Night | Snowing | 16 | 6 | 4 |
-| **17** | Modern Decorated Neighborhood *(Dusk)* | Pine Forest | Dusk | Clear | 16 | 7 | 5 |
-| **18** | Galleria Glass-Roof Mall *(2 Floors + Ice Rink)* | Pine Forest | Day | Clear | 18 | 7 | 5 |
-| **19** | Galleria Glass-Roof Mall *(Night Snowy)* | Pine Forest | Night | Snowing | 18 | 8 | 6 |
-| **20** | Grand Deep-Sea Aquarium *(Underwater Glass Tunnel)* | Ocean Island | Night | Clear | 20 | 8 | 6 |
+| **02** | Christmas Village *(Brick Plaza Fountain)* | Pine Forest | Night | Snowing | 15 | 5 | 0 |
+| **03** | Woodland Boardwalk Lookout | Pine Forest | Day | Clear | 14 | 4 | 0 |
+| **04** | Woodland Boardwalk Lookout | Pine Forest | Dusk | Raining | 14 | 5 | 0 |
+| **05** | Holiday Toy Factory *(Variant 1)* | Pine Forest | Day | Clear | 16 | 5 | 2 |
+| **06** | Holiday Toy Factory *(Variant 2: Night Shift)* | Pine Forest | Night | Snowing | 16 | 6 | 3 |
+| **07** | Big City Downtown | Mountains | Dusk | Clear | 18 | 6 | 3 |
+| **08** | Big City Downtown *(Snowy Metropolis)* | Mountains | Night | Snowing | 18 | 7 | 4 |
+| **09** | Forest with Wooden Huts | Pine Forest | Day | Clear | 16 | 5 | 4 |
+| **10** | Forest with Wooden Huts *(Misty)* | Pine Forest | Night | Foggy | 16 | 6 | 5 |
+| **11** | Grand Hotel Lobby & Conference Wing | Pine Forest | Day | Clear | 16 | 5 | 4 |
+| **12** | Grand Hotel Lobby & Conference Wing | Pine Forest | Night | Snowing | 16 | 6 | 5 |
+| **13** | Holiday Multiplex Movie Theater | Mountains | Night | Clear | 16 | 5 | 4 |
+| **14** | Holiday Multiplex Movie Theater *(Snowy)* | Mountains | Night | Snowing | 16 | 7 | 5 |
+| **15** | Modern Decorated Neighborhood | Pine Forest | Night | Snowing | 16 | 6 | 4 |
+| **16** | Modern Decorated Neighborhood *(Dusk)* | Pine Forest | Dusk | Clear | 16 | 7 | 5 |
+| **17** | Galleria Glass-Roof Mall *(2 Floors + Ice Rink)* | Pine Forest | Day | Clear | 18 | 7 | 5 |
+| **18** | Galleria Glass-Roof Mall *(Night Snowy)* | Pine Forest | Night | Snowing | 18 | 8 | 6 |
+| **19** | Grand Deep-Sea Aquarium *(Daylight Reef)* | Ocean Island | Day | Clear | 20 | 7 | 5 |
+| **20** | Grand Deep-Sea Aquarium *(Night Glass Tunnel)* | Ocean Island | Night | Clear | 20 | 8 | 6 |
 
 ---
 

@@ -49,7 +49,6 @@
         <span class="vh-heart">❤️</span>
         <span class="vh-heart">❤️</span>
         <span class="vh-heart">❤️</span>
-        <span class="vh-heart">❤️</span>
       </div>
       <button id="vh-map-btn" class="vh-btn" title="Toggle Cosmic Orb map (Hotkey: M)">
         🗺️ Map
@@ -82,6 +81,9 @@
   <!-- Damage Red Vignette -->
   <div id="vh-damage-vignette" class="vh-damage-vignette" aria-hidden="true"></div>
 
+  <!-- Pickup Color Vignette Flash -->
+  <div id="vh-pickup-vignette" class="vh-pickup-vignette" aria-hidden="true"></div>
+
   <!-- Found Orb Toast -->
   <div id="vh-orb-toast" class="vh-orb-toast" aria-live="polite"></div>
 
@@ -92,6 +94,34 @@
       <h2>Game Over</h2>
       <p id="vh-gameover-stats">You reached Stage 01.</p>
       <button id="vh-retry-btn" class="vh-enter-btn vh-retry-btn">Try Again</button>
+    </div>
+  </div>
+
+  <!-- Stage 20 Victory / Keep Going Overlay -->
+  <div id="vh-victory20" class="vh-overlay hidden" role="dialog" aria-modal="true">
+    <div class="vh-card">
+      <div class="vh-card-icon" aria-hidden="true">🎄🏆✨</div>
+      <h2>You Saved Christmas!</h2>
+      <p>
+        You've completed all 20 of the main stages in the game and have saved Christmas... I think... BUT, the game doesn't have to end here? Would you like to keep going?
+      </p>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
+        <a href="index.html" id="vh-v20-quit" class="vh-btn" style="padding:12px 18px;font-size:14px;text-decoration:none;">Naw, I'm good.</a>
+        <button id="vh-v20-continue" class="vh-enter-btn" style="width:auto;padding:12px 20px;font-size:14px;">Yes, let's do this!</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stage 60 True Ending Overlay -->
+  <div id="vh-victory60" class="vh-overlay hidden" role="dialog" aria-modal="true">
+    <div class="vh-card">
+      <div class="vh-card-icon" aria-hidden="true">👑🎄🎉</div>
+      <h2>Ultimate Victory!</h2>
+      <p id="vh-victory60-stats">You cleared all 60 stages and truly saved Christmas!</p>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
+        <a href="index.html" class="vh-btn" style="padding:12px 18px;font-size:14px;text-decoration:none;">Back to Simulator</a>
+        <button id="vh-v60-replay" class="vh-enter-btn" style="width:auto;padding:12px 20px;font-size:14px;">Play Again</button>
+      </div>
     </div>
   </div>
 

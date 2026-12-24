@@ -61,6 +61,13 @@ const weatherLabelEl = document.getElementById('vh-weather-label');
 const stageBannerEl = document.getElementById('vh-stage-banner');
 const stageBannerTitleEl = document.getElementById('vh-stage-banner-title');
 const damageVignetteEl = document.getElementById('vh-damage-vignette');
+const pickupVignetteEl = document.getElementById('vh-pickup-vignette');
+function triggerPickupFlash(color) {
+  if (!pickupVignetteEl) return;
+  pickupVignetteEl.className = 'vh-pickup-vignette';
+  void pickupVignetteEl.offsetWidth;
+  pickupVignetteEl.classList.add(`flash-${color}`);
+}
 const gameOverEl = document.getElementById('vh-gameover');
 const gameOverStatsEl = document.getElementById('vh-gameover-stats');
 const retryBtn = document.getElementById('vh-retry-btn');
@@ -73,7 +80,13 @@ const detailSelectEl = document.getElementById('vh-detail-select');
 const bgSelectEl = document.getElementById('vh-bg-select');
 const lightingSelectEl = document.getElementById('vh-lighting-select');
 const stageSelectEl = document.getElementById('vh-stage-select');
-const MAX_STAGES = 20;
+const victory20El = document.getElementById('vh-victory20');
+const v20ContinueBtn = document.getElementById('vh-v20-continue');
+const victory60El = document.getElementById('vh-victory60');
+const v60StatsEl = document.getElementById('vh-victory60-stats');
+const v60ReplayBtn = document.getElementById('vh-v60-replay');
+const MAX_STAGES = 20; // Selectable main stages in dropdown (01-20)
+const FINAL_STAGE = 60; // True final stage across loops 1-20, 21-40, 41-60
 if (stageSelectEl) {
   for (let i = 1; i <= MAX_STAGES; i++) {
     const opt = document.createElement('option');
@@ -1659,6 +1672,9 @@ function buildHouse(styleDef, x, z, rotY, rng, idx) {
     new THREE.Vector3(dtX, 2.5, dtZ),
     new THREE.Vector3(halfW * 0.52, 2.5, -2.4),
   ];
+  for (const lPos of interiorLights) {
+    addVisibleCeilingFixture(bGroup, lPos.x, 3.35, lPos.z);
+  }
 
   const record = {
     name: `${styleDef.label}${isTwoStory ? ' (2F)' : ''} #${idx + 1}`,
@@ -1819,6 +1835,9 @@ function buildShop(def, x, z, rotY, rng) {
     new THREE.Vector3(0, 2.5, 2.0),
     new THREE.Vector3(0, 2.5, -2.8),
   ];
+  for (const lPos of interiorLights) {
+    addVisibleCeilingFixture(bGroup, lPos.x, 3.35, lPos.z);
+  }
 
   const record = {
     name: def.name,
@@ -1858,7 +1877,9 @@ function applyPerimeterBackground(seed, forcedBg = null) {
 
 // ---------- Game State (Stages, Lives, Weapons, Enemies, Portal) ----------
 let stageNum = 1;
-let lives = 4;
+const MAX_LIVES = 3;
+let lives = MAX_LIVES;
+let enemyProjectiles = [];
 let invincibilityTimer = 0;
 let isGameOver = false;
 let snowballAmmo = 0;
@@ -1931,6 +1952,38 @@ const GIFT_RIBBON_COLORS = ['#facc15', '#f8fafc', '#fde68a', '#fda4af', '#7dd3fc
 const GEM_COLORS = ['#fb7185', '#38bdf8', '#34d399', '#c084fc', '#fde047', '#2dd4bf', '#f472b6', '#fb923c'];
 const _gemGeo = new THREE.OctahedronGeometry(0.22, 0);
 _gemGeo.userData.shared = true;
+
+function addVisibleCeilingFixture(parent, x, ceilY, z) {
+  const stem = makeBox(0.08, 0.34, 0.08, sharedMat({ color: '#1e293b', roughness: 0.5 }), x, ceilY - 0.17, z, false, false);
+  const canopy = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16, 0.18, 0.06, 10),
+    sharedMat({ color: '#334155', roughness: 0.45, metalness: 0.5 })
+  );
+  canopy.position.set(x, ceilY - 0.03, z);
+  const bulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.2, 10, 8),
+    new THREE.MeshBasicMaterial({ color: '#fef3c7' })
+  );
+  bulb.position.set(x, ceilY - 0.42, z);
+  const shade = new THREE.Mesh(
+    new THREE.ConeGeometry(0.42, 0.24, 12, 1, true),
+    sharedMat({ color: '#fef08a', emissive: '#f59e0b', emissiveIntensity: 0.65, side: THREE.DoubleSide, roughness: 0.35 })
+  );
+  shade.position.set(x, ceilY - 0.34, z);
+  const glowCone = new THREE.Mesh(
+    new THREE.ConeGeometry(1.55, 2.8, 12, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: '#fde68a',
+      transparent: true,
+      opacity: 0.09,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  glowCone.position.set(x, ceilY - 1.8, z);
+  parent.add(stem, canopy, bulb, shade, glowCone);
+}
 
 function createFloatingGiftBox(x, baseY, z, rng) {
   const w = 0.72 + rng() * 0.58;
@@ -2136,42 +2189,57 @@ function openGiftBox(gb) {
   villageGroup.add(sparkPts);
   explosions.push({ parts: [], clonedMats: [], sparkPts, sparkGeo, sparkMat, sparkPos, sparkVel, age: 0, duration: 2.6 });
 
-  // Spawn 3 to 7 semi-translucent glass-like floating Gem Stones!
-  const count = 3 + Math.floor(Math.random() * 5);
-  for (let i = 0; i < count; i++) {
-    const col = GEM_COLORS[Math.floor(Math.random() * GEM_COLORS.length)];
-    const gemMat = new THREE.MeshPhysicalMaterial({
-      color: col,
-      emissive: col,
-      emissiveIntensity: 0.5,
-      transparent: true,
-      opacity: 0.72,
-      roughness: 0.08,
-      metalness: 0.12,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-    });
-    const gem = new THREE.Mesh(_gemGeo, gemMat);
-    gem.position.set(gb.x, originY + 0.1, gb.z);
-    gem.scale.set(0.95, 1.35, 0.95);
-    const ga = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-    const gSpd = 1.9 + Math.random() * 1.4;
-    villageGroup.add(gem);
-    gemPickups.push({
-      mesh: gem,
-      x: gb.x,
-      y: originY + 0.1,
-      z: gb.z,
-      vx: Math.cos(ga) * gSpd,
-      vy: 3.6 + Math.random() * 1.8,
-      vz: Math.sin(ga) * gSpd,
-      settleY: stageGroundY + 0.95,
-      settled: false,
-      phase: Math.random() * Math.PI * 2,
-      collected: false,
-    });
+  // Spawn present reward based on assigned contents (at least 2 of 5 presents contain powerups!)
+  const content = gb.contents || 'gems';
+  if (content === 'powerup') {
+    const pKinds = ['triple-shot', 'power-shot', 'speed-boost'];
+    const kind = pKinds[Math.floor(Math.random() * pKinds.length)];
+    spawnPowerupCard(gb.x, gb.z, kind);
+    showOrbToast('🎁 Opened a Gift Box! A Powerup popped out!');
+  } else if (content === 'snowball-5') {
+    spawnSnowballPickup(gb.x, originY + 0.15, gb.z, Math.random, 5);
+    showOrbToast('🎁 Opened a Gift Box! A 5-Snowball Pack popped out!');
+  } else if (content === 'heart') {
+    spawnHeartDrop(gb.x, gb.z, lives === 1 && Math.random() < 0.25);
+    showOrbToast('🎁 Opened a Gift Box! A Heart popped out!');
+  } else {
+    // Default scatter set of 3 to 7 semi-translucent glass-like Gem Stones!
+    const count = 3 + Math.floor(Math.random() * 5);
+    for (let i = 0; i < count; i++) {
+      const col = GEM_COLORS[Math.floor(Math.random() * GEM_COLORS.length)];
+      const gemMat = new THREE.MeshPhysicalMaterial({
+        color: col,
+        emissive: col,
+        emissiveIntensity: 0.5,
+        transparent: true,
+        opacity: 0.72,
+        roughness: 0.08,
+        metalness: 0.12,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+      });
+      const gem = new THREE.Mesh(_gemGeo, gemMat);
+      gem.position.set(gb.x, originY + 0.1, gb.z);
+      gem.scale.set(0.95, 1.35, 0.95);
+      const ga = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const gSpd = 1.9 + Math.random() * 1.4;
+      villageGroup.add(gem);
+      gemPickups.push({
+        mesh: gem,
+        x: gb.x,
+        y: originY + 0.1,
+        z: gb.z,
+        vx: Math.cos(ga) * gSpd,
+        vy: 3.6 + Math.random() * 1.8,
+        vz: Math.sin(ga) * gSpd,
+        settleY: stageGroundY + 0.95,
+        settled: false,
+        phase: Math.random() * Math.PI * 2,
+        collected: false,
+      });
+    }
+    showOrbToast(`🎁 Opened a Gift Box! ${count} gems burst out!`);
   }
-  showOrbToast(`🎁 Opened a Gift Box! ${count} gems burst out!`);
 }
 
 function spawnStageGiftBoxes(layout, rng) {
@@ -2257,11 +2325,33 @@ function spawnStageGiftBoxes(layout, rng) {
       [22, 0.55, 2.5],
     ];
   }
-  for (const [gx, gy, gz] of spots) {
-    createFloatingGiftBox(gx, gy, gz, rng);
+  // Guarantee 5 presents with AT LEAST 2 containing powerups!
+  // On Stages 21-60, add 1 extra present with a GUARANTEED 5-snowball pack!
+  const contentDeck = ['powerup', 'powerup'];
+  const extraPool = ['snowball-5', 'heart', 'gems', 'gems', 'powerup'];
+  while (contentDeck.length < spots.length) {
+    contentDeck.push(extraPool[Math.floor(rng() * extraPool.length)]);
   }
-  // Spawn 2 cheeky Raccoon bandits near the stage's gift boxes!
-  for (let ri = 0; ri < 2; ri++) {
+  for (let i = contentDeck.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [contentDeck[i], contentDeck[j]] = [contentDeck[j], contentDeck[i]];
+  }
+  for (let i = 0; i < spots.length; i++) {
+    const [gx, gy, gz] = spots[i];
+    createFloatingGiftBox(gx, gy, gz, rng);
+    const gb = giftBoxes[giftBoxes.length - 1];
+    if (gb) gb.contents = contentDeck[i];
+  }
+  if (stageNum >= 21 && spots.length > 0) {
+    const [bx, by, bz] = spots[0];
+    createFloatingGiftBox(bx + 2.4, by, bz + 1.4, rng);
+    const extraGb = giftBoxes[giftBoxes.length - 1];
+    if (extraGb) extraGb.contents = 'snowball-5';
+  }
+  // Raccoon thief is introduced starting in Stage 2 (loop-aware baseStage)!
+  const baseStage = ((stageNum - 1) % 20) + 1;
+  const raccoonCount = baseStage >= 2 ? 2 : 0;
+  for (let ri = 0; ri < raccoonCount; ri++) {
     const sp = spots[ri % spots.length];
     const rx = sp[0] + (ri === 0 ? 2.4 : -2.4);
     const rz = sp[2] + (ri === 0 ? 1.8 : -1.8);
@@ -2693,56 +2783,59 @@ function spawnPowerupCard(x, z, kind) {
   });
 }
 
+function spawnSingleGemDrop(x, z) {
+  const col = GEM_COLORS[Math.floor(Math.random() * GEM_COLORS.length)];
+  const gemMat = new THREE.MeshPhysicalMaterial({
+    color: col,
+    emissive: col,
+    emissiveIntensity: 0.55,
+    transparent: true,
+    opacity: 0.78,
+    roughness: 0.08,
+    metalness: 0.12,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+  });
+  const gem = new THREE.Mesh(_gemGeo, gemMat);
+  const startY = stageGroundY + 0.95;
+  gem.position.set(x, startY, z);
+  gem.scale.set(0.95, 1.35, 0.95);
+  villageGroup.add(gem);
+  gemPickups.push({
+    mesh: gem,
+    x,
+    y: startY,
+    z,
+    vx: 0,
+    vy: 2.2,
+    vz: 0,
+    settleY: startY,
+    settled: false,
+    phase: Math.random() * Math.PI * 2,
+    collected: false,
+  });
+}
+
 function spawnEnemyDrop(x, z) {
-  const hasPowerup = activePowerups.tripleShot || activePowerups.powerShot;
+  // Enemies can drop single snowballs, hearts, or single jewels — and on Stages 41-60, 5-snowball sets too!
   const sbY = stageGroundY + 0.82;
-
-  // 1. Completely out of snowballs -> ALWAYS drop a 5-snowball atom pickup
   if (snowballAmmo === 0) {
-    spawnSnowballPickup(x, sbY, z, Math.random, 5);
+    spawnSnowballPickup(x, sbY, z, Math.random, stageNum >= 41 ? 5 : 1);
     return;
   }
-
-  // 2. Down to 1 heart -> greatly increased chance of Heart (rarely Golden Heart)
-  if (lives === 1 && Math.random() < 0.72) {
-    spawnHeartDrop(x, z, Math.random() < 0.18);
-    return;
-  }
-
-  // 3. Low on snowballs (5 or less) -> snowball, or rarer 5-snowball atom pickup
-  if (snowballAmmo <= 5) {
-    spawnSnowballPickup(x, sbY, z, Math.random, Math.random() < 0.22 ? 5 : 1);
-    return;
-  }
-
-  // 4. Lots of snowballs (>10), full life (4), and no active weapon powerup -> greater chance of powerup
-  if (snowballAmmo > 10 && lives >= 4 && !hasPowerup) {
-    const r = Math.random();
-    if (r < 0.76) {
-      const kinds = activePowerups.speedBoost
-        ? ['triple-shot', 'power-shot']
-        : ['triple-shot', 'power-shot', 'speed-boost'];
-      spawnPowerupCard(x, z, kinds[Math.floor(Math.random() * kinds.length)]);
-    } else {
-      spawnSnowballPickup(x, sbY, z, Math.random, 1);
-    }
-    return;
-  }
-
-  // Default balanced drop table (includes Speed Boost!)
-  const roll = Math.random();
-  if (roll < 0.38) {
-    spawnSnowballPickup(x, sbY, z, Math.random, 1);
-  } else if (roll < 0.50) {
-    spawnSnowballPickup(x, sbY, z, Math.random, 5);
-  } else if (roll < 0.58 && lives < 4) {
+  if (lives === 1 && Math.random() < 0.65) {
     spawnHeartDrop(x, z, Math.random() < 0.15);
-  } else if (roll < 0.72) {
-    spawnPowerupCard(x, z, 'triple-shot');
-  } else if (roll < 0.86) {
-    spawnPowerupCard(x, z, 'power-shot');
+    return;
+  }
+  const roll = Math.random();
+  if (stageNum >= 41 && roll < 0.24) {
+    spawnSnowballPickup(x, sbY, z, Math.random, 5);
+  } else if (roll < 0.48) {
+    spawnSnowballPickup(x, sbY, z, Math.random, 1);
+  } else if (roll < 0.72 && lives < MAX_LIVES) {
+    spawnHeartDrop(x, z, Math.random() < 0.12);
   } else {
-    spawnPowerupCard(x, z, 'speed-boost');
+    spawnSingleGemDrop(x, z);
   }
 }
 
@@ -3230,6 +3323,120 @@ function createRaccoonEnemy(x, z, rng) {
   };
 }
 
+// ---------- Shooting Robot (Sprite-Sheet Cylindrical Turret Saucer Design) ----------
+function createShooterRobotEnemy(x, z, rng) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  const silverMat = sharedMat({ color: '#cbd5e1', roughness: 0.3, metalness: 0.78 });
+  const darkMetalMat = sharedMat({ color: '#64748b', roughness: 0.38, metalness: 0.72 });
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: '#ef4444',
+    emissive: '#dc2626',
+    emissiveIntensity: 2.2,
+    roughness: 0.2,
+  });
+  const blackHoleMat = new THREE.MeshBasicMaterial({ color: '#09090b' });
+  const yellowRingMat = new THREE.MeshBasicMaterial({ color: '#facc15' });
+  const topLightMat = new THREE.MeshStandardMaterial({
+    color: '#ef4444',
+    emissive: '#ef4444',
+    emissiveIntensity: 2.6,
+    roughness: 0.15,
+  });
+
+  // Wide flat silver circular saucer/drum base
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.82, 0.44, 20), silverMat);
+  base.position.y = 0.22;
+  g.add(base);
+  // Glowing red front visor bar on base
+  const visor = makeBox(0.56, 0.12, 0.12, visorMat, 0, 0.24, 0.76, false, false);
+  g.add(visor);
+  // Vertical cylindrical turret on top
+  const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.62, 16), darkMetalMat);
+  turret.position.y = 0.74;
+  g.add(turret);
+  // Black circular cannon opening ringed in yellow facing forward (+Z)
+  const hole = new THREE.Mesh(new THREE.CircleGeometry(0.18, 16), blackHoleMat);
+  hole.position.set(0, 0.76, 0.34);
+  g.add(hole);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.025, 8, 18), yellowRingMat);
+  ring.position.set(0, 0.76, 0.345);
+  g.add(ring);
+  // Blinking red/green top disc light
+  const topDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.05, 12), topLightMat);
+  topDisc.position.y = 1.07;
+  g.add(topDisc);
+
+  villageGroup.add(g);
+  const angle = rng() * Math.PI * 2;
+  return {
+    kind: 'shooterRobot',
+    group: g,
+    antMat: topLightMat,
+    blinkPhase: rng() * Math.PI * 2,
+    x,
+    z,
+    vx: Math.cos(angle),
+    vz: Math.sin(angle),
+    speed: 2.1,
+    dirTimer: 2.2 + rng() * 2.2,
+    shootState: 'moving', // 'moving' | 'aiming' | 'cooldown'
+    shootTimer: 0,
+    hp: 2,
+    hitFlash: 0,
+    alive: true,
+    radius: 0.85,
+    hitHeight: 0.75,
+  };
+}
+
+// ---------- Shooting Evil Snowman (Catapult Snowball Launcher) ----------
+function createShooterSnowmanEnemy(x, z, rng) {
+  const sm = createSnowmanEnemy(x, z, rng);
+  sm.kind = 'shooterSnowman';
+  sm.hp = 2;
+  sm.shootCooldown = 2.6 + rng() * 1.4;
+  sm.launchAnim = 0;
+
+  // Catapult arm holding a large snowball above the head/shoulders
+  const armPivot = new THREE.Group();
+  armPivot.position.set(0, 1.42, 0.1);
+  const stickMat = sharedMat({ color: '#78350f', roughness: 0.85 });
+  const armL = makeBox(0.08, 0.9, 0.08, stickMat, -0.48, 0.38, 0.18, false, false);
+  const armR = makeBox(0.08, 0.9, 0.08, stickMat, 0.48, 0.38, 0.18, false, false);
+  const heldBall = new THREE.Mesh(
+    new THREE.SphereGeometry(0.28, 12, 10),
+    sharedMat({ color: '#e0f2fe', emissive: '#93c5fd', emissiveIntensity: 0.45, roughness: 0.25 })
+  );
+  heldBall.position.set(0, 0.78, 0.24);
+  armPivot.add(armL, armR, heldBall);
+  sm.group.add(armPivot);
+  sm.armPivot = armPivot;
+  sm.heldBall = heldBall;
+  return sm;
+}
+
+function launchEnemyArcProjectile(fromX, fromY, fromZ, toX, toY, toZ, colorHex) {
+  const dx = toX - fromX;
+  const dz = toZ - fromZ;
+  const dist = Math.max(2.0, Math.hypot(dx, dz));
+  const flightTime = THREE.MathUtils.clamp(dist / 10.5, 0.65, 1.85);
+  const gravity = 11.5;
+  const vx = dx / flightTime;
+  const vz = dz / flightTime;
+  const vy = (toY - fromY + 0.5 * gravity * flightTime * flightTime) / flightTime;
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    emissive: colorHex,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), mat);
+  mesh.position.set(fromX, fromY, fromZ);
+  villageGroup.add(mesh);
+  enemyProjectiles.push({ mesh, mat, vx, vy, vz, gravity, life: flightTime + 1.5 });
+}
+
 function createSnowmanEnemy(x, z, rng) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
@@ -3345,19 +3552,32 @@ function spawnSnowballPickup(x, y, z, rng, value = 1) {
 }
 
 function getStageConfig(stage, rng) {
+  const baseStage = ((stage - 1) % 20) + 1;
+  stage = baseStage;
   if (stage === 1) {
     return { bg: 'pine-forest', tod: 'day', weather: 'snowing', robots: 3, snowmen: 0, orbCount: 10 };
   }
   if (stage === 2) {
     return { bg: 'pine-forest', tod: 'night', weather: 'snowing', robots: 5, snowmen: 0, orbCount: 15 };
   }
-  if (stage === 4) {
+  if (stage === 3) {
     return {
       bg: 'pine-forest',
       tod: 'day',
       weather: 'clear',
       robots: 4,
-      snowmen: 2,
+      snowmen: 0,
+      orbCount: 14,
+      layout: 'boardwalk',
+    };
+  }
+  if (stage === 4) {
+    return {
+      bg: 'pine-forest',
+      tod: 'dusk',
+      weather: 'raining',
+      robots: 5,
+      snowmen: 0,
       orbCount: 14,
       layout: 'boardwalk',
     };
@@ -3365,43 +3585,43 @@ function getStageConfig(stage, rng) {
   if (stage === 5) {
     return {
       bg: 'pine-forest',
-      tod: 'dusk',
-      weather: 'raining',
-      robots: 5,
-      snowmen: 3,
-      orbCount: 14,
-      layout: 'boardwalk',
-    };
-  }
-  if (stage === 6) {
-    return {
-      bg: 'pine-forest',
       tod: 'day',
       weather: 'clear',
-      robots: 6,
-      snowmen: 3,
+      robots: 5,
+      snowmen: 2,
       orbCount: 16,
       layout: 'factory',
       variant: 1,
     };
   }
-  if (stage === 7) {
+  if (stage === 6) {
     return {
       bg: 'pine-forest',
       tod: 'night',
       weather: 'snowing',
-      robots: 7,
-      snowmen: 4,
+      robots: 6,
+      snowmen: 3,
       orbCount: 16,
       layout: 'factory',
       variant: 2,
     };
   }
-  if (stage === 8) {
+  if (stage === 7) {
     return {
       bg: 'mountains',
       tod: 'dusk',
       weather: 'clear',
+      robots: 6,
+      snowmen: 3,
+      orbCount: 18,
+      layout: 'city',
+    };
+  }
+  if (stage === 8) {
+    return {
+      bg: 'mountains',
+      tod: 'night',
+      weather: 'snowing',
       robots: 7,
       snowmen: 4,
       orbCount: 18,
@@ -3410,38 +3630,27 @@ function getStageConfig(stage, rng) {
   }
   if (stage === 9) {
     return {
-      bg: 'mountains',
-      tod: 'night',
-      weather: 'snowing',
-      robots: 8,
-      snowmen: 5,
-      orbCount: 18,
-      layout: 'city',
+      bg: 'pine-forest',
+      tod: 'day',
+      weather: 'clear',
+      robots: 5,
+      snowmen: 4,
+      orbCount: 16,
+      layout: 'forest-huts',
     };
   }
   if (stage === 10) {
     return {
       bg: 'pine-forest',
-      tod: 'day',
-      weather: 'clear',
-      robots: 5,
-      snowmen: 6,
+      tod: 'night',
+      weather: 'foggy',
+      robots: 6,
+      snowmen: 5,
       orbCount: 16,
       layout: 'forest-huts',
     };
   }
   if (stage === 11) {
-    return {
-      bg: 'pine-forest',
-      tod: 'night',
-      weather: 'foggy',
-      robots: 6,
-      snowmen: 7,
-      orbCount: 16,
-      layout: 'forest-huts',
-    };
-  }
-  if (stage === 12) {
     return {
       bg: 'pine-forest',
       tod: 'day',
@@ -3452,7 +3661,7 @@ function getStageConfig(stage, rng) {
       layout: 'hotel',
     };
   }
-  if (stage === 13) {
+  if (stage === 12) {
     return {
       bg: 'pine-forest',
       tod: 'night',
@@ -3463,7 +3672,7 @@ function getStageConfig(stage, rng) {
       layout: 'hotel',
     };
   }
-  if (stage === 14) {
+  if (stage === 13) {
     return {
       bg: 'mountains',
       tod: 'night',
@@ -3474,7 +3683,7 @@ function getStageConfig(stage, rng) {
       layout: 'theater',
     };
   }
-  if (stage === 15) {
+  if (stage === 14) {
     return {
       bg: 'mountains',
       tod: 'night',
@@ -3485,7 +3694,7 @@ function getStageConfig(stage, rng) {
       layout: 'theater',
     };
   }
-  if (stage === 16) {
+  if (stage === 15) {
     return {
       bg: 'pine-forest',
       tod: 'night',
@@ -3496,7 +3705,7 @@ function getStageConfig(stage, rng) {
       layout: 'modern-neighborhood',
     };
   }
-  if (stage === 17) {
+  if (stage === 16) {
     return {
       bg: 'pine-forest',
       tod: 'dusk',
@@ -3507,7 +3716,7 @@ function getStageConfig(stage, rng) {
       layout: 'modern-neighborhood',
     };
   }
-  if (stage === 18) {
+  if (stage === 17) {
     return {
       bg: 'pine-forest',
       tod: 'day',
@@ -3518,7 +3727,7 @@ function getStageConfig(stage, rng) {
       layout: 'mall',
     };
   }
-  if (stage === 19) {
+  if (stage === 18) {
     return {
       bg: 'pine-forest',
       tod: 'night',
@@ -3527,6 +3736,17 @@ function getStageConfig(stage, rng) {
       snowmen: 6,
       orbCount: 18,
       layout: 'mall',
+    };
+  }
+  if (stage === 19) {
+    return {
+      bg: 'ocean-island',
+      tod: 'day',
+      weather: 'clear',
+      robots: 7,
+      snowmen: 5,
+      orbCount: 20,
+      layout: 'aquarium',
     };
   }
   if (stage === 20) {
@@ -6089,6 +6309,9 @@ function buildStage10ForestHuts(seed, rng, stageCfg) {
     dummy.position.set(tx, 5.2 * sc, tz);
     dummy.updateMatrix();
     c2.setMatrixAt(i, dummy.matrix);
+    // Solid trunk collider so player & enemies cannot walk through forest trees!
+    const tr = 0.32 * sc;
+    pushCustomCollider(tx - tr, tx + tr, tz - tr, tz + tr, 'all');
   });
   trunks.instanceMatrix.needsUpdate = true;
   c1.instanceMatrix.needsUpdate = true;
@@ -8286,10 +8509,72 @@ function buildStage16ModernNeighborhood(seed, rng, stageCfg) {
   pitch = 0.03;
 }
 
-// Keep ALL enemies safely away from the player's spawn point on every stage!
+// Keep ALL enemies safely away from player spawn & enforce stage enemy progression + exact single floating snowballs!
 function enforceEnemySpawnSafety() {
+  const rng = createRNG(currentSeed + stageNum * 97);
+  const baseStage = ((stageNum - 1) % 20) + 1;
+  const bonusHp = stageNum >= 41 ? 2 : stageNum >= 21 ? 1 : 0;
+
+  // 1. Enforce exact Enemy Progression Schedule (using loop-aware baseStage 1-20):
+  // Stages 1-2: standard robots only (Stage 2+ introduces raccoon thief via spawnStageGiftBoxes)
+  // Stages 3-4: standard robots + raccoons
+  // Stages 5-6: introduces evil snowmen
+  // Stages 7-8: introduces shooting robots
+  // Stages 9-10+: introduces shooting evil snowmen (always placed at far end of stage!)
+  if (baseStage <= 4) {
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      if (enemies[i].kind === 'snowman') {
+        villageGroup.remove(enemies[i].group);
+        enemies.splice(i, 1);
+      }
+    }
+  }
+  // Convert some robots to shooting robots on baseStages 7+
+  if (baseStage >= 7) {
+    const targetShooters = baseStage <= 8 ? 2 : 3;
+    let added = 0;
+    for (let i = enemies.length - 1; i >= 0 && added < targetShooters; i--) {
+      if (enemies[i].kind === 'robot') {
+        const { x, z } = enemies[i];
+        villageGroup.remove(enemies[i].group);
+        enemies.splice(i, 1);
+        enemies.push(createShooterRobotEnemy(x, z, rng));
+        added++;
+      }
+    }
+  }
+  // Convert some snowmen to catapult shooting snowmen on baseStages 9+ (and place them at far end!)
+  if (baseStage >= 9) {
+    const targetCatapults = 2;
+    let added = 0;
+    for (let i = enemies.length - 1; i >= 0 && added < targetCatapults; i--) {
+      if (enemies[i].kind === 'snowman') {
+        const { x, z } = enemies[i];
+        villageGroup.remove(enemies[i].group);
+        enemies.splice(i, 1);
+        const ss = createShooterSnowmanEnemy(x, z, rng);
+        enemies.push(ss);
+        added++;
+      }
+    }
+  }
+  // Apply loop HP bonus: +1 HP on Stages 21-40, +2 HP on Stages 41-60!
+  if (bonusHp > 0) {
+    for (const e of enemies) {
+      e.hp = (e.hp || 1) + bonusHp;
+    }
+  }
+
+  // 2. Push enemies safely away from spawn (shooting snowmen placed extra far away so player sees them coming!)
   for (const e of enemies) {
-    const minSafe = e.kind === 'snowman' ? 18.0 : e.kind === 'robot' ? 13.5 : 10.0;
+    const minSafe =
+      e.kind === 'shooterSnowman'
+        ? 26.0
+        : e.kind === 'snowman'
+          ? 18.0
+          : e.kind === 'robot' || e.kind === 'shooterRobot'
+            ? 13.5
+            : 10.0;
     const dx = e.x - playerPos.x;
     const dz = e.z - playerPos.z;
     const d = Math.hypot(dx, dz);
@@ -8303,7 +8588,6 @@ function enforceEnemySpawnSafety() {
         e.group.position.x = e.x;
         e.group.position.z = e.z;
       } else {
-        // Fallback: gently scan outward for a clear safe spot away from spawn
         for (let step = 1; step <= 24; step++) {
           const testAng = ang + step * 0.52;
           const fx = playerPos.x + Math.cos(testAng) * (minSafe + 1.5);
@@ -8315,6 +8599,120 @@ function enforceEnemySpawnSafety() {
             e.group.position.z = e.z;
             break;
           }
+        }
+      }
+    }
+  }
+
+  // 3. Enforce Snowball Rule:
+  //    - Stages 1-20: NEVER floating 5-snowball packs; exact single snowballs matching total enemy HP.
+  //    - Stages 21-40: Allow a few (3) floating 5-snowball packs lying around.
+  //    - Stages 41-60: Even more (6) floating 5-snowball packs lying around.
+  const maxFloating5Packs = stageNum >= 41 ? 6 : stageNum >= 21 ? 3 : 0;
+  let kept5Packs = 0;
+  for (let i = snowballPickups.length - 1; i >= 0; i--) {
+    const sp = snowballPickups[i];
+    if (sp.powerup) continue;
+    if (sp.value > 1) {
+      if (kept5Packs < maxFloating5Packs) {
+        kept5Packs++;
+      } else {
+        const { x, baseY, z } = sp;
+        villageGroup.remove(sp.mesh);
+        snowballPickups.splice(i, 1);
+        spawnSnowballPickup(x, baseY, z, rng, 1);
+      }
+    }
+  }
+  // If Stages 21-60 need more floating 5-packs, upgrade a few singles to 5-packs!
+  for (let i = snowballPickups.length - 1; i >= 0 && kept5Packs < maxFloating5Packs; i--) {
+    const sp = snowballPickups[i];
+    if (!sp.powerup && sp.value === 1) {
+      const { x, baseY, z } = sp;
+      villageGroup.remove(sp.mesh);
+      snowballPickups.splice(i, 1);
+      spawnSnowballPickup(x, baseY, z, rng, 5);
+      kept5Packs++;
+    }
+  }
+  const singlePickups = snowballPickups.filter((sp) => !sp.powerup && sp.value === 1);
+  const neededAmmo = Math.max(1, enemies.reduce((sum, e) => sum + (e.hp || 1), 0));
+  if (stageNum <= 20 && singlePickups.length > neededAmmo) {
+    let toRemove = singlePickups.length - neededAmmo;
+    for (let i = snowballPickups.length - 1; i >= 0 && toRemove > 0; i--) {
+      const sp = snowballPickups[i];
+      if (!sp.powerup && sp.value === 1) {
+        villageGroup.remove(sp.mesh);
+        snowballPickups.splice(i, 1);
+        toRemove--;
+      }
+    }
+  }
+
+  // 4. Guarantee NO Cosmic Orb is ever placed on/in a conveyor belt or unreachable location!
+  enforceReachableOrbs();
+}
+
+function isInsideFactoryConveyor(wx, wz, margin = 1.15) {
+  if (!isFactoryStage) return false;
+  for (const cv of factoryConveyors) {
+    const dx = cv.x2 - cv.x1;
+    const dz = cv.z2 - cv.z1;
+    const lenSq = Math.max(0.0001, dx * dx + dz * dz);
+    const t = THREE.MathUtils.clamp(((wx - cv.x1) * dx + (wz - cv.z1) * dz) / lenSq, 0, 1);
+    const px = cv.x1 + dx * t;
+    const pz = cv.z1 + dz * t;
+    if (Math.hypot(wx - px, wz - pz) < cv.width * 0.5 + margin) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isOrbSpotBlocked(wx, wz) {
+  if (isInsideFactoryConveyor(wx, wz, 1.15)) return true;
+  if (isWallBlockingRay(wx, wz)) return true;
+  if (isBoardwalkStage) {
+    let onWalkable = false;
+    for (const w of boardwalkWalkables) {
+      if (pointInsideWalkable(wx, wz, w, -0.35)) {
+        onWalkable = true;
+        break;
+      }
+    }
+    if (!onWalkable) return true;
+  }
+  // Also reject spots directly inside an unopened building/wall collider margin
+  const r = 0.55;
+  if (
+    isWallBlockingRay(wx + r, wz) ||
+    isWallBlockingRay(wx - r, wz) ||
+    isWallBlockingRay(wx, wz + r) ||
+    isWallBlockingRay(wx, wz - r)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function enforceReachableOrbs() {
+  for (const orb of orbs) {
+    if (orb.collected) continue;
+    if (!isOrbSpotBlocked(orb.worldX, orb.worldZ)) continue;
+    let found = false;
+    for (let rad = 1.0; rad <= 12.0 && !found; rad += 0.9) {
+      const steps = 16;
+      for (let s = 0; s < steps; s++) {
+        const a = (s / steps) * Math.PI * 2;
+        const tx = orb.worldX + Math.cos(a) * rad;
+        const tz = orb.worldZ + Math.sin(a) * rad;
+        if (!isOrbSpotBlocked(tx, tz)) {
+          orb.worldX = tx;
+          orb.worldZ = tz;
+          orb.group.position.x = tx;
+          orb.group.position.z = tz;
+          found = true;
+          break;
         }
       }
     }
@@ -8336,6 +8734,7 @@ function buildVillage(seed) {
   enemies = [];
   snowballPickups = [];
   projectiles = [];
+  enemyProjectiles = [];
   snowballTrails = [];
   explosions = [];
   activePortal = null;
@@ -8368,7 +8767,10 @@ function buildVillage(seed) {
   boardwalkWalkables = [];
   boardwalkObstacles = [];
   boardwalkGazebos = [];
-  plazaCollisionRadius = stageNum === 3 ? 3.65 : 1.35;
+  plazaCollisionRadius = stageNum === 2 ? 3.65 : 1.35;
+  // Always start every stage with 5 snowballs!
+  snowballAmmo = 5;
+  updateAmmoUI();
   // Powerups only last until the stage is completed
   activePowerups.tripleShot = false;
   activePowerups.powerShot = false;
@@ -8469,7 +8871,7 @@ function buildVillage(seed) {
   }
 
   // Central Town Square centerpiece: Stage 03 gets the grand animated water fountain!
-  if (stageNum === 3) {
+  if (stageNum === 2) {
     fountainUpdater = createStage03Fountain();
     villageGroup.add(fountainUpdater.group);
   } else {
@@ -8714,6 +9116,57 @@ function worldToLocal(b, wx, wz) {
   };
 }
 
+function isWallBlockingRay(wx, wz) {
+  if (isBoardwalkStage) {
+    for (const obs of boardwalkObstacles) {
+      if (Math.hypot(wx - obs.x, wz - obs.z) < obs.r) return true;
+    }
+    return false;
+  }
+  if (isFactoryStage) {
+    for (const c of factoryColliders) {
+      if (c.enabled === false) continue;
+      if (wx > c.minX && wx < c.maxX && wz > c.minZ && wz < c.maxZ) return true;
+    }
+    return false;
+  }
+  if (isCityStage || isForestHutsStage || isHotelStage || isTheaterStage || isModernStage || isMallStage || isAquariumStage) {
+    const isUp = (isHotelStage && (playerPos.y - 1.65) > 2.2) || (isMallStage && (playerPos.y - 1.65) > 2.4);
+    for (const c of customColliders) {
+      if (c.enabled === false) continue;
+      if (c.floor === 'up' && !isUp) continue;
+      if (c.floor === 'down' && isUp) continue;
+      if (wx > c.minX && wx < c.maxX && wz > c.minZ && wz < c.maxZ) return true;
+    }
+    return false;
+  }
+  for (const b of buildings) {
+    const dx = wx - b.x;
+    const dz = wz - b.z;
+    if (dx * dx + dz * dz > (b.halfW + b.halfD + 1.5) ** 2) continue;
+    const { lx, lz } = worldToLocal(b, wx, wz);
+    for (const c of b.colliders) {
+      if (!c.enabled) continue;
+      if (c.floor === 'up') continue;
+      if (lx > c.minX && lx < c.maxX && lz > c.minZ && lz < c.maxZ) return true;
+    }
+  }
+  return false;
+}
+
+function hasLineOfSight(x1, z1, x2, z2) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.8) return true;
+  const steps = Math.min(48, Math.ceil(dist / 0.75));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (isWallBlockingRay(x1 + dx * t, z1 + dz * t)) return false;
+  }
+  return true;
+}
+
 function isEnemyBlocked(nx, nz) {
   if (isAquariumStage) {
     if (Math.abs(nx) > 17.5 || nz > 27.5 || nz < -29.5) return true;
@@ -8920,7 +9373,14 @@ function isBlocked(nx, nz) {
   }
   if (isModernStage) {
     if (Math.abs(nx) > 52 || Math.abs(nz) > 42) return true;
+    for (const gb of giftBoxes) {
+      if (gb.opened || gb.removed) continue;
+      if (Math.hypot(nx - gb.x, nz - gb.z) < gb.radius + PLAYER_RADIUS) {
+        return true;
+      }
+    }
     for (const c of customColliders) {
+      if (c.enabled === false) continue;
       if (
         nx > c.minX - PLAYER_RADIUS &&
         nx < c.maxX + PLAYER_RADIUS &&
@@ -9423,9 +9883,39 @@ enterBtn.addEventListener('click', () => {
   showStageBanner(stageNum);
 });
 
+if (v20ContinueBtn) {
+  v20ContinueBtn.addEventListener('click', () => {
+    if (victory20El) victory20El.classList.add('hidden');
+    isGameOver = false;
+    stageNum = 21;
+    currentSeed = Math.floor(Math.random() * 900000) + 100000;
+    buildVillage(currentSeed);
+    engageMouseLook();
+    showStageBanner(stageNum);
+  });
+}
+
+if (v60ReplayBtn) {
+  v60ReplayBtn.addEventListener('click', () => {
+    if (victory60El) victory60El.classList.add('hidden');
+    lives = MAX_LIVES;
+    invincibilityTimer = 0;
+    isGameOver = false;
+    gemCount = 0;
+    stageNum = 1;
+    totalOrbsCollectedRun = 0;
+    updateHeartsUI();
+    updateGemsUI();
+    currentSeed = Math.floor(Math.random() * 900000) + 100000;
+    buildVillage(currentSeed);
+    engageMouseLook();
+    showStageBanner(stageNum);
+  });
+}
+
 if (retryBtn) {
   retryBtn.addEventListener('click', () => {
-    lives = 4;
+    lives = MAX_LIVES;
     invincibilityTimer = 0;
     isGameOver = false;
     snowballAmmo = 0;
@@ -9446,7 +9936,7 @@ if (retryBtn) {
 
 newBtn.addEventListener('click', () => {
   stageNum = 1;
-  lives = 4;
+  lives = MAX_LIVES;
   snowballAmmo = 0;
   isGameOver = false;
   invincibilityTimer = 0;
@@ -9694,22 +10184,23 @@ function animate() {
   } else {
     for (let i = 0; i < warmLightPool.length; i++) {
       const pl = warmLightPool[i];
-      pl.distance = 14;
+      pl.distance = 9.5;
+      pl.decay = 2;
       if (nearestB && i < nearestB.interiorLights.length) {
         const lLocal = nearestB.interiorLights[i];
         const cos = Math.cos(nearestB.rotY);
         const sin = Math.sin(nearestB.rotY);
         _tmpVec.set(
           nearestB.x + (lLocal.x * cos + lLocal.z * sin),
-          lLocal.y,
+          2.85,
           nearestB.z + (-lLocal.x * sin + lLocal.z * cos)
         );
         pl.position.copy(_tmpVec);
-        pl.intensity = 2.6;
+        pl.intensity = 10.5;
       } else if (i === POOL_LIGHT_COUNT - 1) {
         // One subtle warm plaza glow around the central square tree
         pl.position.set(0, 3.8, 0);
-        pl.intensity = 2.2;
+        pl.intensity = 4.5;
       } else {
         pl.intensity = 0;
       }
@@ -9745,7 +10236,7 @@ function animate() {
       advFeatureLight.color.set('#fb923c');
       advFeatureLight.position.set(0, 1.8, 0);
       advFeatureLight.intensity = 5.2 + Math.sin(elapsed * 12) * 0.9;
-    } else if (stageNum === 3) {
+    } else if (stageNum === 2) {
       advFeatureLight.color.set('#7dd3fc');
       advFeatureLight.position.set(0, 2.5, 0);
       advFeatureLight.intensity = 3.6 + Math.sin(elapsed * 4) * 0.5;
@@ -9833,6 +10324,7 @@ function animate() {
       orbsFound++;
       totalOrbsCollectedRun++;
       if (orbCountEl) orbCountEl.textContent = String(orbsFound);
+      triggerPickupFlash('yellow');
       const allFound = orbsFound >= orbs.length;
       playOrbCollectChime(allFound);
       if (allFound) {
@@ -9848,14 +10340,19 @@ function animate() {
     activePortal.outerRing.rotation.z = elapsed * 1.4;
     activePortal.swirlMat.uniforms.uTime.value = elapsed;
     if (!isGameOver && Math.hypot(playerPos.x - activePortal.x, playerPos.z - activePortal.z) < 2.1) {
-      if (stageNum >= MAX_STAGES) {
+      if (stageNum === 20) {
         isGameOver = true;
         mouseLookActive = false;
         if (isLocked && document.exitPointerLock) document.exitPointerLock();
-        if (gameOverStatsEl) {
-          gameOverStatsEl.textContent = `🎉 You cleared all ${MAX_STAGES} stages and collected ${totalOrbsCollectedRun} Cosmic Orbs!`;
+        if (victory20El) victory20El.classList.remove('hidden');
+      } else if (stageNum >= FINAL_STAGE) {
+        isGameOver = true;
+        mouseLookActive = false;
+        if (isLocked && document.exitPointerLock) document.exitPointerLock();
+        if (v60StatsEl) {
+          v60StatsEl.textContent = `🎉 You cleared all ${FINAL_STAGE} stages and collected ${totalOrbsCollectedRun} Cosmic Orbs!`;
         }
-        if (gameOverEl) gameOverEl.classList.remove('hidden');
+        if (victory60El) victory60El.classList.remove('hidden');
       } else {
         stageNum++;
         currentSeed = Math.floor(Math.random() * 900000) + 100000;
@@ -9886,6 +10383,7 @@ function animate() {
         activePowerups.tripleShot = true;
         activePowerups.powerShot = false;
         updatePowerupsUI();
+        triggerPickupFlash('yellow');
         playGameSfx('portal');
         showOrbToast(
           replaced
@@ -9897,6 +10395,7 @@ function animate() {
         activePowerups.powerShot = true;
         activePowerups.tripleShot = false;
         updatePowerupsUI();
+        triggerPickupFlash('yellow');
         playGameSfx('portal');
         showOrbToast(
           replaced
@@ -9906,21 +10405,25 @@ function animate() {
       } else if (sp.powerup === 'speed-boost') {
         activePowerups.speedBoost = true;
         updatePowerupsUI();
+        triggerPickupFlash('yellow');
         playGameSfx('portal');
         showOrbToast('💨 Speed Boost! Move 55% faster (stacks with weapon powerups!)');
       } else if (sp.powerup === 'heart') {
-        lives = Math.min(4, lives + 1);
+        lives = Math.min(MAX_LIVES, lives + 1);
         updateHeartsUI();
+        triggerPickupFlash('green');
         playGameSfx('pickup');
         showOrbToast('❤️ +1 Heart!');
       } else if (sp.powerup === 'golden-heart') {
-        lives = 4;
+        lives = MAX_LIVES;
         updateHeartsUI();
+        triggerPickupFlash('green');
         playGameSfx('portal');
         showOrbToast('💛 Golden Heart! All Lives Restored!');
       } else {
         snowballAmmo += sp.value;
         updateAmmoUI();
+        triggerPickupFlash('blue');
         playGameSfx('pickup');
         if (sp.value > 1) {
           showOrbToast(`❄️ +${sp.value} Snowballs!`);
@@ -10103,6 +10606,7 @@ function animate() {
       gm.mesh.material.dispose();
       gemCount++;
       updateGemsUI();
+      triggerPickupFlash('white');
       playGameSfx('pickup');
       showOrbToast(`💎 +1 Gem! (${gemCount} collected)`);
       gemPickups.splice(i, 1);
@@ -10177,6 +10681,13 @@ function animate() {
   for (const e of enemies) {
     if (!e.alive) continue;
     // Animate tank-tread robot wheels & blinking red/green antenna light
+    // Animate blinking top light on shooting robot
+    if (e.kind === 'shooterRobot' && e.antMat) {
+      const isGreen = Math.sin(elapsed * 6.8 + e.blinkPhase) >= 0;
+      const hex = isGreen ? 0x22c55e : 0xef4444;
+      e.antMat.color.setHex(hex);
+      e.antMat.emissive.setHex(hex);
+    }
     if (e.kind === 'robot') {
       if (e.wheels) {
         for (const wh of e.wheels) wh.rotation.x += dt * 7.2;
@@ -10198,6 +10709,7 @@ function animate() {
     const toPlayerX = playerPos.x - e.x;
     const toPlayerZ = playerPos.z - e.z;
     const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
+    const canSeePlayer = !isGameOver && distToPlayer < 26 && hasLineOfSight(e.x, e.z, playerPos.x, playerPos.z);
 
     let moveSpeed = e.speed;
     if (e.kind === 'raccoon') {
@@ -10205,7 +10717,7 @@ function animate() {
         // Run AWAY from the player with the stolen present!
         moveSpeed = e.runSpeed;
         const awayLen = Math.max(0.01, distToPlayer);
-        if (distToPlayer < 22 && !isGameOver) {
+        if (distToPlayer < 22 && canSeePlayer) {
           e.vx = -toPlayerX / awayLen;
           e.vz = -toPlayerZ / awayLen;
         } else {
@@ -10263,6 +10775,72 @@ function animate() {
       e.tailPivot.rotation.y = Math.cos(e.runPhase * 0.8) * 0.34;
       e.tailPivot.rotation.x = Math.sin(e.runPhase * 1.4) * 0.12;
       e.head.rotation.y = Math.sin(e.runPhase * 0.5) * 0.08;
+    } else if (e.kind === 'shooterRobot') {
+      if (e.shootState === 'moving') {
+        if (distToPlayer < 22 && canSeePlayer) {
+          e.shootState = 'aiming';
+          e.shootTimer = 2.0; // Stop for 2 seconds before firing!
+          moveSpeed = 0;
+          e.vx = toPlayerX / Math.max(0.01, distToPlayer);
+          e.vz = toPlayerZ / Math.max(0.01, distToPlayer);
+        } else {
+          e.dirTimer -= dt;
+          if (e.dirTimer <= 0) {
+            const ang = Math.random() * Math.PI * 2;
+            e.vx = Math.cos(ang);
+            e.vz = Math.sin(ang);
+            e.dirTimer = 2.0 + Math.random() * 2.5;
+          }
+        }
+      } else if (e.shootState === 'aiming') {
+        moveSpeed = 0;
+        e.vx = toPlayerX / Math.max(0.01, distToPlayer);
+        e.vz = toPlayerZ / Math.max(0.01, distToPlayer);
+        e.shootTimer -= dt;
+        if (e.shootTimer <= 0) {
+          if (canSeePlayer) {
+            launchEnemyArcProjectile(e.x, 0.8 + (isBoardwalkStage ? BOARDWALK_DECK_Y : 0), e.z, playerPos.x, playerPos.y - 0.35, playerPos.z, '#ef4444');
+          }
+          e.shootState = 'cooldown';
+          e.shootTimer = 2.0; // Stay still for 2 seconds after firing!
+        }
+      } else if (e.shootState === 'cooldown') {
+        moveSpeed = 0;
+        e.shootTimer -= dt;
+        if (e.shootTimer <= 0) {
+          e.shootState = 'moving';
+          const ang = Math.random() * Math.PI * 2;
+          e.vx = Math.cos(ang);
+          e.vz = Math.sin(ang);
+          e.dirTimer = 2.0 + Math.random() * 2.0;
+        }
+      }
+    } else if (e.kind === 'shooterSnowman') {
+      if (distToPlayer < 24 && distToPlayer > 0.1 && canSeePlayer) {
+        e.vx = toPlayerX / distToPlayer;
+        e.vz = toPlayerZ / distToPlayer;
+        moveSpeed = e.chaseSpeed * 0.82;
+        e.shootCooldown -= dt;
+        if (e.launchAnim > 0) {
+          e.launchAnim = Math.max(0, e.launchAnim - dt * 2.5);
+          e.armPivot.rotation.x = Math.sin(e.launchAnim * Math.PI) * 1.35;
+        } else {
+          e.armPivot.rotation.x = 0;
+        }
+        if (e.shootCooldown <= 0) {
+          e.launchAnim = 1.0;
+          launchEnemyArcProjectile(e.x, 2.2 + (isBoardwalkStage ? BOARDWALK_DECK_Y : 0), e.z, playerPos.x, playerPos.y - 0.25, playerPos.z, '#bae6fd');
+          e.shootCooldown = 3.2;
+        }
+      } else {
+        e.dirTimer -= dt;
+        if (e.dirTimer <= 0) {
+          const ang = Math.random() * Math.PI * 2;
+          e.vx = Math.cos(ang);
+          e.vz = Math.sin(ang);
+          e.dirTimer = 2.0 + Math.random() * 2.5;
+        }
+      }
     } else if (e.kind === 'snowman' && e.wanderTimer > 0) {
       e.wanderTimer = Math.max(0, e.wanderTimer - dt);
       e.dirTimer -= dt;
@@ -10272,7 +10850,7 @@ function animate() {
         e.vz = Math.sin(ang);
         e.dirTimer = 1.0 + Math.random() * 1.1;
       }
-    } else if (e.kind === 'snowman' && distToPlayer < 14 && distToPlayer > 0.1 && !isGameOver) {
+    } else if (e.kind === 'snowman' && distToPlayer < 14 && distToPlayer > 0.1 && canSeePlayer) {
       e.vx = toPlayerX / distToPlayer;
       e.vz = toPlayerZ / distToPlayer;
       moveSpeed = e.chaseSpeed;
@@ -10315,6 +10893,30 @@ function animate() {
         e.wanderTimer = 3.0;
         e.dirTimer = 1.1 + Math.random() * 0.5;
       }
+    }
+  }
+
+  // Update arcing enemy projectiles (red robot balls & catapult snowballs)
+  for (let i = enemyProjectiles.length - 1; i >= 0; i--) {
+    const ep = enemyProjectiles[i];
+    ep.life -= dt;
+    ep.vy -= ep.gravity * dt;
+    ep.mesh.position.x += ep.vx * dt;
+    ep.mesh.position.y += ep.vy * dt;
+    ep.mesh.position.z += ep.vz * dt;
+    const hitWall = isWallBlockingRay(ep.mesh.position.x, ep.mesh.position.z);
+    const hitPlayer =
+      !hitWall &&
+      !isGameOver &&
+      Math.hypot(ep.mesh.position.x - playerPos.x, ep.mesh.position.z - playerPos.z) < PLAYER_RADIUS + 0.35 &&
+      Math.abs(ep.mesh.position.y - (playerPos.y - 0.45)) < 1.1;
+    if (hitPlayer) {
+      damagePlayer();
+    }
+    if (hitWall || hitPlayer || ep.life <= 0 || ep.mesh.position.y < stageGroundY - 0.2) {
+      villageGroup.remove(ep.mesh);
+      ep.mat.dispose();
+      enemyProjectiles.splice(i, 1);
     }
   }
 
